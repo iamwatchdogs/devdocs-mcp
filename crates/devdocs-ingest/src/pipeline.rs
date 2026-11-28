@@ -674,13 +674,30 @@ impl<'a> IngestJob<'a> {
             for chunk in chunks {
                 let (symbols, symbol) = chunk_symbols(&chunk.header, &chunk.symbols);
                 // The injection filter scores the chunk's text and fills
-                // the flags. The seed carries the page's comment state
-                // across the chunk boundary; the recall-first rationale
-                // lives in docs/implementation/07 §Injection filter.
+                // the flags. The header and body scan separately: the
+                // header's breadcrumb carries raw heading text, and a
+                // `-->` or unclosed `<!--` in it would flip the body's
+                // seeded comment state and shelter body directives behind
+                // a synthetic fence. The seed carries the page's comment
+                // state across the chunk boundary; the recall-first
+                // rationale lives in docs/implementation/07 §Injection
+                // filter.
+                let header_report = crate::filter::run_with_state(&chunk.header, false);
                 let mut report = crate::filter::run_with_state(
-                    &chunk.text,
+                    &chunk.body,
                     crate::filter::comment_open_at(&doc.body, chunk.page_range.start),
                 );
+                for rule in header_report.quarantine_rules {
+                    if !report.quarantine_rules.contains(&rule) {
+                        report.quarantine_rules.push(rule);
+                    }
+                }
+                for rule in header_report.review_rules {
+                    if !report.review_rules.contains(&rule) {
+                        report.review_rules.push(rule);
+                    }
+                }
+                report.code_caution |= header_report.code_caution;
                 if hidden_spans.iter().any(|span| {
                     chunk.page_range.start < span.end && span.start < chunk.page_range.end
                 }) && !report.quarantine_rules.contains(&"hidden_text")

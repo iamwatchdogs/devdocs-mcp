@@ -58,6 +58,7 @@ trim note. Standard library only; Python 3.9+.
 import hashlib
 import json
 import sys
+from pathlib import Path
 from urllib.parse import urljoin
 
 USAGE = "usage: python3 trim.py <manifest.json> <keep-list.txt> <out-manifest.json> <out-inventory.json>"
@@ -619,9 +620,8 @@ def find_line_for(page, index_bodies):
 
 def write_json(path, payload):
     try:
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
-            handle.write("\n")
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+        Path(path).write_text(body, encoding="utf-8")
     except OSError as error:
         fail(f"cannot write {path}: {error}")
 

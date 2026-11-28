@@ -3,7 +3,7 @@ type: guide
 title: Project Scaffolding
 description: The exact commands, file tree, Cargo workspace, and config files that create the devdocs repository. Run the steps in order from an empty directory.
 tags: [devdocs, scaffolding, cargo, workspace]
-timestamp: 2026-11-13T00:00:00Z
+timestamp: 2026-11-28T14:10:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -141,7 +141,7 @@ tree-sitter-javascript = "0.25.0"
 # mcp
 rmcp = { version = "3.8.0", features = ["server", "transport-io", "macros", "schemars"] }
 # web + hashing + fs
-url = "2.5.8"
+url = "2.5.9"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 sha2 = "0.11.1"
 blake3 = "1.8.7"

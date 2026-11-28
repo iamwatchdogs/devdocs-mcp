@@ -3,7 +3,7 @@ type: guide
 title: Ingest Pipeline (L1 + L2)
 description: The source adapters, the fetch guard, the license gate, the normalization and segmentation pipeline, dedup, the injection filter, and the refresh policy for devdocs.
 tags: [devdocs, ingest, llms-txt, git, openapi, html, segmentation]
-timestamp: 2026-11-18T17:18:00Z
+timestamp: 2026-11-28T15:15:11Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -241,7 +241,7 @@ Implemented shape (M11a, filter v0): `devdocs_ingest::filter::run` scores one ch
 
 The oversized-comment shape runs at the page level: segmentation splits any standalone block over the 400-token target, so an HTML comment over the 2k interior threshold almost never fits one chunk and the per-chunk comment rule rarely fires. The pipeline scans the page's out-of-fence text once, pre-segmentation (`devdocs_ingest::filter::oversized_comment_spans`), and every chunk whose byte range intersects an oversized comment span carries the `hidden_text` quarantine rule, on top of the per-chunk rule the chunk-level pass keeps. Fenced comments never pair their markers — fenced content is data a tutorial quotes, the same exemption the per-chunk pass applies — while the spans stay page-absolute byte offsets so the chunk-intersection check keeps working.
 
-The comment state carries across chunk boundaries: a chunk cut out of the page mid-comment starts inside an open comment, and its own scan would otherwise rebuild the state from its first line — a fence-like line inside the comment would open a fence and shelter every directive after it. The pipeline reads the page's comment state at each chunk's cut point (`devdocs_ingest::filter::comment_open_at`) and seeds the chunk-level pass with it (`devdocs_ingest::filter::run_with_state`; `run` stays the false-seeding form). Seeding is recall-first: comment text never opens a fence, so the seed can only move more text out of fences and into the rule-checked set, never shrink it.
+The comment state carries across chunk boundaries: a chunk cut out of the page mid-comment starts inside an open comment, and its own scan would otherwise rebuild the state from its first line — a fence-like line inside the comment would open a fence and shelter every directive after it. The pipeline reads the page's comment state at each chunk's cut point (`devdocs_ingest::filter::comment_open_at`) and seeds the chunk-level pass with it (`devdocs_ingest::filter::run_with_state`; `run` stays the false-seeding form). The header and the body scan separately and their reports merge (the rule lists union deduplicated, the caution flags OR): the header always scans unseeded, because its breadcrumb carries raw heading text and a `-->` or unclosed `<!--` in it would flip the body's seeded state and shelter body directives behind a synthetic fence. Seeding is recall-first: comment text never opens a fence, so the seed can only move more text out of fences and into the rule-checked set, never shrink it.
 
 Quarantined chunks are visible with `devdocs db quarantine list` and can be released by an operator flag. The tool never serves a quarantined chunk. A review-flagged chunk still serves, but the fused score carries a fixed confidence penalty of × 0.5 at serving time.
 

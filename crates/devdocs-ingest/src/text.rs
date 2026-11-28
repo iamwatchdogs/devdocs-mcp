@@ -117,8 +117,11 @@ fn skip_escape(bytes: &[u8], start: usize) -> usize {
         // OSC (`ESC ]`).
         b']' => skip_osc_payload(bytes, start + 2),
         // The other string-mode sequences: DCS (`ESC P`), SOS
-        // (`ESC X`), PM (`ESC ^`), APC (`ESC _`).
-        b'P' | b'X' | b'^' | b'_' => skip_string_payload(bytes, start + 2),
+        // (`ESC X`), PM (`ESC ^`), APC (`ESC _`). Hex spellings for the
+        // alphanumeric ones: "P"/"X", not 'P'/'X' — Lizard's Rust lexer
+        // trips on alphanumeric char literals (docs/implementation/03
+        // §Git hooks).
+        b'\x50' | b'\x58' | b'^' | b'_' => skip_string_payload(bytes, start + 2),
         // Any other escape: `ESC` plus intermediate bytes (`0x20..=0x2F`)
         // and one final byte (`0x30..=0x7E`) — a charset designate such
         // as `ESC ( B`, a cursor save such as `ESC 7`. Unterminated, the

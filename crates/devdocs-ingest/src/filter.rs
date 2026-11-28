@@ -277,7 +277,7 @@ pub(crate) struct Fence {
 
 /// A fence the scanner is inside: the opening marker run plus the
 /// container state frozen at the opener — a closer line's container
-/// prefixes measure against it.
+/// prefixes walk against it.
 struct OpenFence {
     marker: char,
     run: usize,
@@ -356,54 +356,58 @@ fn take_indent(line: &str, to: usize, col: usize) -> (&str, usize) {
 
 /// Walks the container prefixes of `line` against `containers`
 /// (outermost first): a level the line cannot continue — a list item the
-/// line dedents below, a block quote the line carries no `>` for — pops,
-/// and the levels the line itself opens push. Returns the line's
+/// line dedents below, a block quote the line carries no `>` for — ends
+/// there and the levels inside it end with it, and the levels the line
+/// itself opens push only when `discover` holds. Returns the line's
 /// remainder after the prefixes, the column the remainder starts at, and
 /// whether every open level continued (`false` marks the line as the
 /// container boundary `CommonMark` draws there). Blank lines never walk:
 /// a list item spans its blank lines.
-fn walk_containers<'a>(line: &'a str, containers: &mut Vec<Container>) -> (&'a str, usize, bool) {
+fn walk_containers<'a>(
+    line: &'a str,
+    containers: &mut Vec<Container>,
+    discover: bool,
+) -> (&'a str, usize, bool) {
     let mut rest = line;
     let mut col = 0usize;
     let mut continued = true;
-    // Continue or drop the open levels, innermost first; the innermost
-    // that continues consumes its prefix.
-    while let Some(level) = containers.last() {
-        match *level {
+    // Continue or drop the open levels, outermost first: each level's
+    // prefix consumes before the next inner one measures, so a quoted
+    // list closer strips its `> ` before its list indent checks
+    // (docs/implementation/07 §Injection filter, the fence scanner).
+    let mut depth = 0usize;
+    while depth < containers.len() {
+        match containers[depth] {
             Container::List { indent } => {
-                let (columns, _) = skip_indent(rest, col);
-                if columns < indent {
-                    containers.pop();
-                    continued = false;
-                    continue;
-                }
                 let (at_rest, at_col) = take_indent(rest, indent, col);
                 if at_col < indent {
                     // A tab overshoots the item's content indent; the
                     // column split is not representable, so the item
                     // ends.
-                    containers.pop();
+                    containers.truncate(depth);
                     continued = false;
-                    continue;
+                    break;
                 }
                 rest = at_rest;
                 col = at_col;
-                break;
             }
             Container::Quote { .. } => {
                 let (columns, bytes) = skip_indent(rest, col);
                 let after = &rest[bytes..];
                 if columns - col > 3 || !after.starts_with('>') {
-                    containers.pop();
+                    containers.truncate(depth);
                     continued = false;
-                    continue;
+                    break;
                 }
                 let space = after[1..].starts_with(' ');
                 rest = &after[1 + usize::from(space)..];
                 col = columns + 1 + usize::from(space);
-                break;
             }
         }
+        depth += 1;
+    }
+    if !discover {
+        return (rest, col, continued);
     }
     // Parse the levels the line itself opens, outermost in.
     loop {
@@ -497,29 +501,22 @@ fn fence_on(line: &str, col: usize, container: usize) -> Option<(char, usize)> {
 
 /// Whether `rest` — the line's remainder after its container prefixes,
 /// starting at column `col` — closes a fence opened with `(marker,
-/// run)`: the indent measures relative to the fence's innermost
-/// container (the root at 0) and stays within three columns, and the
+/// run)`: the indent measures relative to the column this line's own
+/// container prefixes consumed and stays within three columns, and the
 /// rest is marker characters of the opening kind only, at least the
-/// opening run. The container-relative measure replaces the absolute
+/// opening run, with trailing space, tab, and CR stripped (`CommonMark`
+/// permits trailing whitespace after a closer, and a CR rides the line
+/// end of a CRLF text). The line-relative measure replaces the absolute
 /// column rule [`fence_on`] applies — a container margin can make a
 /// wider indent the `CommonMark`-valid closer, while a root-level
 /// four-space-indented marker line is an indented code block and never
 /// closes.
-fn fence_closes(open: (char, usize), rest: &str, col: usize, container: usize) -> bool {
+fn fence_closes(open: (char, usize), rest: &str, col: usize) -> bool {
     let (columns, bytes) = skip_indent(rest, col);
-    if columns.saturating_sub(container) > 3 {
+    if columns - col > 3 {
         return false;
     }
-    marker_run(open, &rest[bytes..])
-}
-
-/// The blind-strip closer check, kept for lines that cannot continue the
-/// fence's containers: `CommonMark` ends the containers there, and
-/// accepting the closer keeps the fence from sheltering past the
-/// boundary. Over-accepting a closer only widens the rule-checked set,
-/// never the sheltered one (docs/implementation/07 §Injection filter).
-fn fence_closes_blind(open: (char, usize), line: &str) -> bool {
-    marker_run(open, line.trim_start_matches([' ', '\t']).trim_end())
+    marker_run(open, rest[bytes..].trim_end_matches([' ', '\t', '\r']))
 }
 
 /// Whether `content` is a marker-only run of the opening kind, at least
@@ -573,9 +570,9 @@ fn code_span_ranges(line: &str) -> Vec<(usize, usize)> {
 /// line's end (or the text end for an unterminated fence). An
 /// unterminated fence runs to the end of the text. Fence boundaries are
 /// container-aware: the scanner tracks the list items and block quotes it
-/// walks through and measures fence indents relative to the innermost
-/// open container, so a fence at a list margin or inside a block quote
-/// opens and closes at its container's content indent
+/// walks through, so a fence at a list margin or inside a block quote
+/// opens at its container's content indent and closes within the closer
+/// line's own container margin
 /// (docs/implementation/07 §Injection filter, the fence scanner).
 /// Outside fences, each `<!--` opens an HTML comment and each `-->`
 /// closes it, acting in offset order on the line; a `<!--` inside an
@@ -613,18 +610,26 @@ pub(crate) fn scan_with_state(
                 false
             } else {
                 // The fence's container state froze at its opener; the
-                // line's prefixes measure against a copy of it.
+                // line's prefixes measure against a copy of it, and body
+                // text never opens new containers — a fence absorbs its
+                // body lines until a closer or a container boundary
+                // (docs/implementation/07 §Injection filter, the fence
+                // scanner).
                 let mut frozen = fence.containers.clone();
-                let (rest, col, continued) = walk_containers(line, &mut frozen);
+                let (rest, col, continued) = walk_containers(line, &mut frozen, false);
                 if continued {
-                    fence_closes((fence.marker, fence.run), rest, col, innermost(&frozen))
+                    fence_closes((fence.marker, fence.run), rest, col)
                 } else {
                     // The line cannot continue the fence's containers —
-                    // `CommonMark` ends them here. The blind strip
-                    // accepts the closer so the fence never shelters
-                    // past the boundary: over-accepting a closer only
-                    // widens the rule-checked set.
-                    fence_closes_blind((fence.marker, fence.run), line)
+                    // `CommonMark` ends them and the fence with them
+                    // here, so the fence never shelters past the
+                    // boundary. Over-accepting a closer only widens the
+                    // rule-checked set. The walk state adopts the
+                    // survivors plus the line's own opens, so the lines
+                    // after the fence measure against the post-boundary
+                    // state.
+                    walk_containers(line, &mut containers, true);
+                    true
                 }
             };
             if let Some(fenced) = &mut current_fence
@@ -642,7 +647,7 @@ pub(crate) fn scan_with_state(
         } else {
             let mut is_fence = false;
             if !comment_open && !line.trim().is_empty() {
-                let (rest, col, _) = walk_containers(line, &mut containers);
+                let (rest, col, _) = walk_containers(line, &mut containers, true);
                 if let Some((marker, run)) = fence_on(rest, col, innermost(&containers)) {
                     is_fence = true;
                     open = Some(OpenFence {

@@ -280,6 +280,7 @@ fn compile(pattern: &'static str) -> Regex {
 /// after the opening delimiter) and its first body line, the two inputs
 /// the code-caution shapes match against. `first_body_line` stays `None`
 /// for a fence that closes on the line right after its opener.
+#[derive(Clone)]
 pub(crate) struct Fence {
     info: String,
     first_body_line: Option<String>,
@@ -288,6 +289,7 @@ pub(crate) struct Fence {
 /// A fence the scanner is inside: the opening marker run plus the
 /// container state frozen at the opener — a closer line's container
 /// prefixes walk against it.
+#[derive(Clone)]
 struct OpenFence {
     marker: char,
     run: usize,
@@ -593,27 +595,35 @@ pub(crate) fn scan(text: &str) -> (String, Vec<Fence>, Vec<std::ops::Range<usize
     (out_of_code, fences, fenced_ranges)
 }
 
-/// [`scan`] with the comment state seeded `comment_open`: a chunk cut out
-/// of the page mid-comment starts inside an open comment, and the seed
-/// lets its own scan carry that state in
-/// (docs/implementation/07 §Injection filter). Also returns the comment
-/// state the walk ends on, which [`comment_open_at`] reads back.
-pub(crate) fn scan_with_state(
-    text: &str,
-    mut comment_open: bool,
-) -> (String, Vec<Fence>, Vec<std::ops::Range<usize>>, bool) {
-    let mut out_of_code = String::with_capacity(text.len());
-    let mut fences: Vec<Fence> = Vec::new();
-    let mut fenced_ranges: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut containers: Vec<Container> = Vec::new();
-    let mut open: Option<OpenFence> = None;
-    let mut current_fence: Option<Fence> = None;
-    let mut fence_start = 0usize;
-    let mut pos = 0usize;
-    for line in text.split('\n') {
-        let line_start = pos;
-        pos += line.len() + 1;
-        if let Some(fence) = open.as_mut() {
+/// The scanner's walk state across the lines: the comment-open flag, the
+/// containers walked so far, and the fence the scanner sits inside
+/// (docs/implementation/07 §Injection filter, the fence scanner).
+#[derive(Clone)]
+struct ScanState {
+    comment_open: bool,
+    containers: Vec<Container>,
+    open: Option<OpenFence>,
+    current_fence: Option<Fence>,
+    fence_start: usize,
+}
+
+impl ScanState {
+    fn new(comment_open: bool) -> Self {
+        Self {
+            comment_open,
+            containers: Vec::new(),
+            open: None,
+            current_fence: None,
+            fence_start: 0,
+        }
+    }
+
+    /// Feeds one line at `line_start` to the walk: the scanner's per-line
+    /// step, collecting into `out`. Shared verbatim by [`scan_with_state`]
+    /// and by [`comment_open_states`], whose cut-point probes replay it on
+    /// a cloned state (docs/implementation/07 §Injection filter).
+    fn feed(&mut self, line: &str, line_start: usize, out: &mut ScanOut) {
+        if let Some(fence) = self.open.as_mut() {
             // Blank lines are always body: a blank never closes a fence
             // and never ends a list item.
             let closes = if line.trim().is_empty() {
@@ -638,11 +648,11 @@ pub(crate) fn scan_with_state(
                     // survivors plus the line's own opens, so the lines
                     // after the fence measure against the post-boundary
                     // state.
-                    walk_containers(line, &mut containers, true);
+                    walk_containers(line, &mut self.containers, true);
                     true
                 }
             };
-            if let Some(fenced) = &mut current_fence
+            if let Some(fenced) = &mut self.current_fence
                 && fenced.first_body_line.is_none()
                 && !closes
             {
@@ -651,22 +661,23 @@ pub(crate) fn scan_with_state(
                 fenced.first_body_line = Some(line.to_owned());
             }
             if closes {
-                open = None;
-                fenced_ranges.push(fence_start..line_start + line.len());
+                self.open = None;
+                out.fenced_ranges
+                    .push(self.fence_start..line_start + line.len());
             }
         } else {
             let mut is_fence = false;
-            if !comment_open && !line.trim().is_empty() {
-                let (rest, col, _) = walk_containers(line, &mut containers, true);
-                if let Some((marker, run)) = fence_on(rest, col, innermost(&containers)) {
+            if !self.comment_open && !line.trim().is_empty() {
+                let (rest, col, _) = walk_containers(line, &mut self.containers, true);
+                if let Some((marker, run)) = fence_on(rest, col, innermost(&self.containers)) {
                     is_fence = true;
-                    open = Some(OpenFence {
+                    self.open = Some(OpenFence {
                         marker,
                         run,
-                        containers: containers.clone(),
+                        containers: self.containers.clone(),
                     });
-                    fence_start = line_start;
-                    current_fence = Some(Fence {
+                    self.fence_start = line_start;
+                    self.current_fence = Some(Fence {
                         info: rest
                             .trim_start()
                             .chars()
@@ -692,41 +703,119 @@ pub(crate) fn scan_with_state(
                 for (at, opens) in markers {
                     if opens {
                         if !spans.iter().any(|&(s, e)| s <= at && at + 4 <= e) {
-                            comment_open = true;
+                            self.comment_open = true;
                         }
                     } else {
-                        comment_open = false;
+                        self.comment_open = false;
                     }
                 }
-                if !out_of_code.is_empty() {
-                    out_of_code.push('\n');
+                if !out.out_of_code.is_empty() {
+                    out.out_of_code.push('\n');
                 }
-                out_of_code.push_str(line);
+                out.out_of_code.push_str(line);
             }
         }
-        if open.is_none()
-            && let Some(fenced) = current_fence.take()
+        if self.open.is_none()
+            && let Some(fenced) = self.current_fence.take()
         {
-            fences.push(fenced);
+            out.fences.push(fenced);
         }
+    }
+}
+
+/// One scan's collected output: the out-of-code text, the fences, and
+/// their byte ranges (docs/implementation/07 §Injection filter).
+#[derive(Default)]
+struct ScanOut {
+    out_of_code: String,
+    fences: Vec<Fence>,
+    fenced_ranges: Vec<std::ops::Range<usize>>,
+}
+
+/// [`scan`] with the comment state seeded `comment_open`: a chunk cut out
+/// of the page mid-comment starts inside an open comment, and the seed
+/// lets its own scan carry that state in
+/// (docs/implementation/07 §Injection filter). Also returns the comment
+/// state the walk ends on, which [`comment_open_at`] reads back.
+pub(crate) fn scan_with_state(
+    text: &str,
+    comment_open: bool,
+) -> (String, Vec<Fence>, Vec<std::ops::Range<usize>>, bool) {
+    let mut state = ScanState::new(comment_open);
+    let mut out = ScanOut {
+        out_of_code: String::with_capacity(text.len()),
+        fences: Vec::new(),
+        fenced_ranges: Vec::new(),
+    };
+    let mut pos = 0usize;
+    for line in text.split('\n') {
+        let line_start = pos;
+        pos += line.len() + 1;
+        state.feed(line, line_start, &mut out);
     }
     // An unterminated fence holds its region to the end of the text; its
     // collected info and first line still count for the caution check.
-    if let Some(fenced) = current_fence.take() {
-        fences.push(fenced);
-        fenced_ranges.push(fence_start..text.len());
+    if let Some(fenced) = state.current_fence.take() {
+        out.fences.push(fenced);
+        out.fenced_ranges.push(state.fence_start..text.len());
     }
-    (out_of_code, fences, fenced_ranges, comment_open)
+    (
+        out.out_of_code,
+        out.fences,
+        out.fenced_ranges,
+        state.comment_open,
+    )
 }
 
 /// Whether the page byte offset `at` sits inside an open HTML comment:
 /// the comment state the scanner holds when its cursor reaches `at`.
-/// The pipeline seeds each chunk's filter run from this so a chunk cut
-/// out of the page mid-comment carries the comment state across the
-/// boundary (docs/implementation/07 §Injection filter).
+/// Kept as the semantics reference the chunk-seed collector is checked
+/// against (docs/implementation/07 §Injection filter); the pipeline
+/// itself reads the collected states.
+#[cfg_attr(not(test), expect(dead_code))]
 #[must_use]
 pub(crate) fn comment_open_at(text: &str, at: usize) -> bool {
     scan_with_state(&text[..at], false).3
+}
+
+/// The comment-open state of `text` at every offset in the ascending
+/// `offsets`, collected in one line walk: each cut point is answered by
+/// feeding the partial line the cut produces to a clone of the walk
+/// state, so the returned bools match [`comment_open_at`] call for call
+/// while the page is scanned once, not once per offset
+/// (docs/implementation/07 §Injection filter). The offset list must be
+/// ascending and within `text` — the chunk cut points qualify.
+#[must_use]
+pub(crate) fn comment_open_states(text: &str, offsets: &[usize]) -> Vec<bool> {
+    debug_assert!(offsets.windows(2).all(|pair| pair[0] <= pair[1]));
+    let mut state = ScanState::new(false);
+    let mut out = ScanOut::default();
+    let mut seeds = Vec::with_capacity(offsets.len());
+    let mut next = 0usize;
+    let mut pos = 0usize;
+    for line in text.split('\n') {
+        let line_start = pos;
+        let line_end = line_start + line.len();
+        pos = line_end + 1;
+        // A cut inside the line scans the same full lines before it and
+        // the line's own prefix after it; the probe replays exactly that
+        // on a cloned state, so the real walk stays untouched for the
+        // lines after the cut.
+        while next < offsets.len() && offsets[next] <= line_end {
+            let mut probe = state.clone();
+            let mut probe_out = ScanOut::default();
+            probe.feed(
+                &line[..offsets[next] - line_start],
+                line_start,
+                &mut probe_out,
+            );
+            seeds.push(probe.comment_open);
+            next += 1;
+        }
+        state.feed(line, line_start, &mut out);
+    }
+    debug_assert_eq!(next, offsets.len(), "an offset fell past the text");
+    seeds
 }
 
 /// The whitespace tokens of `text` (docs/implementation/07 §Injection

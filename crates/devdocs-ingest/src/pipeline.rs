@@ -656,7 +656,7 @@ impl<'a> IngestJob<'a> {
         run: &mut RunState,
     ) -> Result<(), IngestError> {
         for doc in docs {
-            let (chunks, stats) =
+            let (chunks, stats, seeds) =
                 segment_page(segmenter, library, version, doc.body.clone()).await?;
             run.events.skipped_blocks += stats.skipped_blocks;
             run.events.unknown_fence_languages += stats.unknown_fence_languages;
@@ -671,7 +671,7 @@ impl<'a> IngestJob<'a> {
             // `hidden_text` quarantine rule; fenced comments are exempt.
             let (_, _, fenced_ranges) = crate::filter::scan(&doc.body);
             let hidden_spans = crate::filter::oversized_comment_spans(&doc.body, &fenced_ranges);
-            for chunk in chunks {
+            for (chunk, seed) in chunks.into_iter().zip(seeds) {
                 let (symbols, symbol) = chunk_symbols(&chunk.header, &chunk.symbols);
                 // The injection filter scores the chunk's text and fills
                 // the flags. The header and body scan separately: the
@@ -683,10 +683,7 @@ impl<'a> IngestJob<'a> {
                 // rationale lives in docs/implementation/07 §Injection
                 // filter.
                 let header_report = crate::filter::run_with_state(&chunk.header, false);
-                let mut report = crate::filter::run_with_state(
-                    &chunk.body,
-                    crate::filter::comment_open_at(&doc.body, chunk.page_range.start),
-                );
+                let mut report = crate::filter::run_with_state(&chunk.body, seed);
                 for rule in header_report.quarantine_rules {
                     if !report.quarantine_rules.contains(&rule) {
                         report.quarantine_rules.push(rule);
@@ -1115,7 +1112,10 @@ fn log_filter_report(report: &crate::filter::FilterReport, content_hash: &[u8; 3
 
 /// Segments one page body off the async path. The blocking thread owns the
 /// page segmenter clone, so the async loop never waits on parsing. Returns
-/// the chunks plus the page's event counters.
+/// the chunks, the page's event counters, and the per-chunk comment-state
+/// seeds, collected in the same blocking task as the segmentation: one
+/// page walk instead of a per-chunk prefix rescan on the executor
+/// (docs/implementation/07 §Injection filter).
 async fn segment_page(
     segmenter: &Segmenter,
     library: &str,
@@ -1125,6 +1125,7 @@ async fn segment_page(
     (
         Vec<crate::segment::PreparedChunk>,
         crate::segment::SegmentStats,
+        Vec<bool>,
     ),
     IngestError,
 > {
@@ -1132,7 +1133,13 @@ async fn segment_page(
     let library = library.to_owned();
     let version = version.to_owned();
     tokio::task::spawn_blocking(move || {
-        page_segmenter.segment_with_stats(&library, &version, &body)
+        let (chunks, stats) = page_segmenter.segment_with_stats(&library, &version, &body);
+        let cut_points = chunks
+            .iter()
+            .map(|chunk| chunk.page_range.start)
+            .collect::<Vec<_>>();
+        let seeds = crate::filter::comment_open_states(&body, &cut_points);
+        (chunks, stats, seeds)
     })
     .await
     .map_err(|join| IngestError::Join(join.to_string()))

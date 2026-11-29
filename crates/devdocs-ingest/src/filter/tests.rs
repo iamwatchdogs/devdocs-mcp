@@ -5,7 +5,10 @@
 // Tests use unwrap/expect for setup and asserts; a panic fails the test (tracked in #87).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::{FilterReport, comment_open_at, oversized_comment_spans, run, run_with_state, scan};
+use super::{
+    FilterReport, comment_open_at, comment_open_states, oversized_comment_spans, run,
+    run_with_state, scan,
+};
 
 /// Runs the helper the way a caller does: scan first, fences passed in.
 fn oversized_spans(text: &str) -> Vec<std::ops::Range<usize>> {
@@ -743,6 +746,54 @@ fn comment_open_at_ignores_a_comment_marker_inside_a_fence() {
         !comment_open_at(text, at_after),
         "a marker inside a fence never opens"
     );
+}
+
+#[test]
+fn comment_open_states_snapshots_cuts_inside_the_markers() {
+    // A cut inside `<!--` has not consumed the whole opener, and a cut
+    // inside `-->` has not consumed the closer: the truncated prefix's
+    // scan matches no marker, so the state stays the one before it.
+    let text = "intro <!-- note --> tail";
+    let open = text.find("<!--").unwrap();
+    let close = text.find("-->").unwrap();
+    let offsets: Vec<usize> = (0..=text.len()).collect();
+    let states = comment_open_states(text, &offsets);
+    assert!(!states[open], "a cut inside the opener has not opened");
+    assert!(states[open + 4], "the opener completed");
+    assert!(states[close], "the comment is still open at the closer");
+    assert!(states[close + 2], "a cut inside the closer stays open");
+    assert!(!states[close + 3], "the closer completed");
+    assert!(!states[text.len()], "the closer ended the comment");
+}
+
+#[test]
+fn comment_open_states_matches_comment_open_at_on_every_offset() {
+    // The collector must reproduce `comment_open_at` call for call,
+    // including the cuts the full line's own markers cannot extrapolate:
+    // a `-->` whose leading dashes hide it from a truncated prefix's
+    // match, and a backtick-fence opener the truncated prefix completes
+    // while the full line fails (`fence_on` rejects a backtick in the
+    // info string).
+    let fixtures = [
+        "<!-- open\n```text\n-->\nclean\n",
+        "```text\n<!--\n```\nafter\n",
+        "```text\n<!-- inside fence\nnever closed\n",
+        "intro <!-- note --> tail",
+        "a <!-- b\n\n- item `<!--` quoted\n\n--> close\n",
+        "````rb\n``` nested\n````\n<!-- open\nx\n",
+        "text\n\n> quote\n> <!-- quoted comment\n> more\n\nafter\n",
+        "x <!--\n----->\n",
+        "```<!-- ` not a fence\nplain <!-- real -->\n",
+        "",
+        "no markers at all",
+    ];
+    for text in fixtures {
+        let offsets: Vec<usize> = (0..=text.len()).collect();
+        let states = comment_open_states(text, &offsets);
+        for (at, state) in offsets.iter().zip(states) {
+            assert_eq!(state, comment_open_at(text, *at), "at {at} in {text:?}");
+        }
+    }
 }
 
 #[test]

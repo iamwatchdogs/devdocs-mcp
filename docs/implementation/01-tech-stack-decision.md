@@ -3,7 +3,7 @@ type: decision record
 title: Tech Stack Decision
 description: The technology decision for devdocs, the score matrix behind it, the rejected alternatives, and the conditions that would reverse it. All versions verified 2026-10-28.
 tags: [devdocs, tech-stack, rust, decision]
-timestamp: 2026-11-13T12:00:00Z
+timestamp: 2026-11-28T14:10:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -41,7 +41,7 @@ All versions verified 2026-10-28 against crates.io, docs.rs, and the release pag
 | Logging | tracing + tracing-subscriber | 0.1.44 / 0.3.23 | Structured logs on stderr only |
 | Config | toml + serde | toml 0.9 | Config files are TOML |
 | YAML (lockfiles) | serde_yaml_ng | 0.10.0 | serde_yaml and serde_yml are archived. This fork is maintained |
-| URLs | url | 2.5.8 | Standard |
+| URLs | url | 2.5.9 | Standard |
 | Hashing | sha2 (provenance), blake3 (dedup) | 0.11.1 / 1.8.7 | sha256 for provenance interop. blake3 for the fast dedup path |
 | Paths | dirs | 7.0.0 | XDG-correct data and config directories |
 | OpenAPI | oas3 | 0.22.0 | Most active OpenAPI parser in 2026 |

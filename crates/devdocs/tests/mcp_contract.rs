@@ -16,7 +16,7 @@ mod mcp_corpus;
 
 use std::path::PathBuf;
 
-use common::Env;
+use common::{Env, result_refs};
 use devdocs_mcp::DevdocsServer;
 use devdocs_model::config::{Config, SearchConfig};
 use mcp_corpus::{CORPUS, CorpusQuery, Kind, Outcome};
@@ -656,7 +656,7 @@ async fn a_shared_session_down_ranks_across_the_edges() {
     let (code, stdout, stderr) = gate.cli(&arg_refs);
     assert_eq!(code, 0, "the cli page serves: {stdout:?} {stderr:?}");
     let cli_envelope: Value = serde_json::from_str(stdout.trim()).expect("the envelope parses");
-    let cli_refs = refs(&cli_envelope);
+    let cli_refs = result_refs(&cli_envelope);
     assert_eq!(
         cli_refs.len(),
         1,
@@ -668,7 +668,7 @@ async fn a_shared_session_down_ranks_across_the_edges() {
     let result = gate.mcp_call(&mcp_entry).await;
     assert_eq!(result.is_error, Some(false), "the mcp page must serve");
     let mcp_envelope: Value = serde_json::from_str(mcp_text(&result)).expect("the envelope parses");
-    let mcp_refs = refs(&mcp_envelope);
+    let mcp_refs = result_refs(&mcp_envelope);
     assert_eq!(
         mcp_refs.len(),
         1,
@@ -694,21 +694,6 @@ async fn a_shared_session_down_ranks_across_the_edges() {
             .expect("the rows read")
     };
     assert_eq!(served.len(), 2, "one id per edge: {served:?}");
-}
-
-/// The `ref` values of one result envelope, in served order.
-fn refs(envelope: &Value) -> Vec<String> {
-    envelope["results"]
-        .as_array()
-        .expect("the results array")
-        .iter()
-        .map(|item| {
-            item["ref"]
-                .as_str()
-                .expect("an item carries its ref")
-                .to_owned()
-        })
-        .collect()
 }
 
 /// `verify_doc` on a hash-drifted chunk answers the `HASH_MISMATCH`

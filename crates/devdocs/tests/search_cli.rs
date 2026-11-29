@@ -11,7 +11,9 @@
 
 mod common;
 
-use common::{indexed_doc, indexed_env, indexed_env_at_index, output, strip_served_at};
+use common::{
+    indexed_doc, indexed_env, indexed_env_at_index, output, result_refs, strip_served_at,
+};
 use devdocs_model::ResultEnvelope;
 use serde_json::Value;
 
@@ -730,21 +732,6 @@ fn a_quarantined_only_match_exits_two_with_the_quarantine_hint() {
     );
 }
 
-/// The `ref` values of one result envelope, in served order.
-fn result_refs(envelope: &Value) -> Vec<String> {
-    envelope["results"]
-        .as_array()
-        .expect("the results array")
-        .iter()
-        .map(|item| {
-            item["ref"]
-                .as_str()
-                .expect("an item carries its ref")
-                .to_owned()
-        })
-        .collect()
-}
-
 /// Session dedup over the CLI (docs/implementation/08 §Session dedup):
 /// a repeated identical query under one session reorders the output —
 /// the served chunks down-rank behind unserved ones, so every page
@@ -777,7 +764,6 @@ fn a_session_down_ranks_served_chunks_and_never_serves_an_empty_pack() {
         let page: Value = serde_json::from_str(stdout.trim()).expect("the envelope parses");
         let refs = result_refs(&page);
         assert_eq!(refs.len(), 1, "the limit cut the page to one: {page}");
-        assert!(!refs.is_empty(), "the pack is never empty (escape valve)");
         if pages.contains(&refs) {
             break;
         }

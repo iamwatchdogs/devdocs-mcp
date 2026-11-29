@@ -6,6 +6,7 @@
 //! `open`/`verify` read paths; the CLI edge maps
 //! [`RetrieveError`] onto the model error and exit codes.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use devdocs_model::LicenseStatus;
@@ -240,15 +241,11 @@ fn session_partition_and_pack(
     fused: Vec<(Hit, f64)>,
     plan: &Plan,
 ) -> Result<crate::budget::Packed, RetrieveError> {
+    let limit = usize::try_from(plan.limit).unwrap_or(usize::MAX);
     let Some(session) = plan.session.as_deref() else {
-        return Ok(pack(
-            fused,
-            usize::try_from(plan.limit).unwrap_or(usize::MAX),
-            plan.max_tokens,
-        ));
+        return Ok(pack(fused, limit, plan.max_tokens));
     };
-    let served: std::collections::HashSet<i64> =
-        store.served_chunk_ids(session)?.into_iter().collect();
+    let served: HashSet<i64> = store.served_chunk_ids(session)?.into_iter().collect();
     // The stable partition: unserved keep their fused order first, the
     // already-served follow in fused order — the only reordering the
     // stage applies.
@@ -262,11 +259,7 @@ fn session_partition_and_pack(
         }
     }
     unserved.extend(already_served);
-    let packed = pack(
-        unserved,
-        usize::try_from(plan.limit).unwrap_or(usize::MAX),
-        plan.max_tokens,
-    );
+    let packed = pack(unserved, limit, plan.max_tokens);
     let packed_ids: Vec<i64> = packed.items.iter().map(|(hit, _)| hit.chunk_id).collect();
     store.record_served(session, &packed_ids, &now_rfc3339())?;
     Ok(packed)

@@ -38,9 +38,9 @@ pub struct Plan {
     /// The resume point: the last served chunk id (`search`) or the char
     /// offset (`open`) the next page continues after.
     pub cursor: Option<u64>,
-    /// The session id the search serves under (`--session`, docs/08
-    /// §Session dedup). `None` — the eval and open/verify paths — reads
-    /// and writes no trajectory state at all.
+    /// The session id the search serves under (`--session`,
+    /// docs/implementation/08 §Session dedup). `None` — the eval and
+    /// open/verify paths — reads and writes no trajectory state at all.
     pub session: Option<String>,
 }
 

@@ -142,10 +142,10 @@ pub struct SearchParams {
     /// The output budget in tokens. The config default applies when
     /// absent.
     pub max_tokens: Option<u64>,
+    // The down-rank contract: docs/implementation/08 §Session dedup.
     /// The session id the query serves under: already-served chunks
-    /// down-rank behind unserved ones within that session
-    /// (docs/implementation/08 §Session dedup). The id stays local and
-    /// never appears in logs.
+    /// down-rank behind unserved ones within that session. The id stays
+    /// local and never appears in logs.
     pub session: Option<String>,
 }
 

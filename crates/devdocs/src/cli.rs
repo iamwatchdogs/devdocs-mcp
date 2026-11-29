@@ -116,9 +116,10 @@ pub enum Command {
         /// Resume after the last served chunk id from a truncated page.
         #[arg(long)]
         cursor: Option<u64>,
+        // The down-rank contract: docs/implementation/08 §Session dedup.
         /// Serve under one session: already-served chunks down-rank
-        /// behind unserved ones (docs/implementation/08 §Session dedup).
-        /// The id stays local and never appears in logs.
+        /// behind unserved ones. The id stays local and never appears
+        /// in logs.
         #[arg(long, value_name = "SESSION_ID")]
         session: Option<String>,
     },

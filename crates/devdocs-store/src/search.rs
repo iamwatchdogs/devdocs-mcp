@@ -92,7 +92,7 @@ pub struct Hit {
     /// The ingest adapter kind that produced the source (`sources.kind`).
     pub adapter: String,
     /// The extractor that produced the chunk text (`chunks.extractor`,
-    /// docs/implementation/07 §Pipeline stages).
+    /// docs/implementation/07 §Segmentation algorithm).
     pub extractor: String,
 }
 

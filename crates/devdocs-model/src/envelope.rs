@@ -73,7 +73,8 @@ pub struct ResultItem {
     /// (`sources.kind`). Always present, like `fetched_at`.
     pub adapter: String,
     /// The extractor that produced the chunk text, recorded at ingest
-    /// (`chunks.extractor`, docs/implementation/07 §Pipeline stages).
+    /// (`chunks.extractor`, docs/implementation/07 §Segmentation
+    /// algorithm).
     /// Always present, like `fetched_at`.
     pub extractor: String,
     /// The attribution line the source's license requires, when one is

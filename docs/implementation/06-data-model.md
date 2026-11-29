@@ -3,7 +3,7 @@ type: guide
 title: Data Model
 description: The complete SQLite schema for devdocs, the FTS5 configuration, the migration system, and the hashing policy. Targets SQLite 3.54 bundled in rusqlite 0.41.
 tags: [devdocs, sqlite, fts5, schema, migrations]
-timestamp: 2026-11-29T12:00:00Z
+timestamp: 2026-11-29T16:55:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -167,13 +167,13 @@ ALTER TABLE chunks ADD COLUMN code_caution INTEGER NOT NULL DEFAULT 0;
 - `chunks.rule_names` records the filter rules that fired, comma-joined. NULL when no rule fired.
 - `chunks.code_caution` annotates content-derived code caution. The flag is not review state and survives a release.
 
-Later migration `0006_chunk_extractor.sql` adds the extractor identity to chunks (docs/implementation/07 §Pipeline stages). The migration is non-destructive: existing chunks carry the default and stay served.
+Later migration `0006_chunk_extractor.sql` adds the extractor identity to chunks (docs/implementation/07 §Segmentation algorithm). The migration is non-destructive: existing chunks carry the default and stay served.
 
 ```sql
 ALTER TABLE chunks ADD COLUMN extractor TEXT NOT NULL DEFAULT 'segment';
 ```
 
-- `chunks.extractor` names the extractor that produced the chunk text (docs/implementation/07 §Pipeline stages). The value lands at ingest. Both shipped ingest paths segment through the one shared segmenter, so the default backfills legacy rows with their true extractor.
+- `chunks.extractor` names the extractor that produced the chunk text (docs/implementation/07 §Segmentation algorithm). The value lands at ingest. Both shipped ingest paths segment through the one shared segmenter, so the default backfills legacy rows with their true extractor.
 - `sources.kind` names the ingest adapter and `sources.fetched_at` the fetch time. Retrieval joins both into the result envelope with no new columns (docs/implementation/08 §Result envelope).
 
 ## FTS5 design decisions

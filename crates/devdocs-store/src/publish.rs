@@ -54,7 +54,7 @@ pub struct NewChunk {
     /// (docs/implementation/07 §Injection filter).
     pub code_caution: bool,
     /// The extractor that produced the chunk text, recorded at ingest
-    /// (docs/implementation/07 §Pipeline stages); stored in
+    /// (docs/implementation/07 §Segmentation algorithm); stored in
     /// `chunks.extractor`.
     pub extractor: String,
 }

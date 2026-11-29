@@ -3,7 +3,7 @@ type: guide
 title: Ingest Pipeline (L1 + L2)
 description: The source adapters, the fetch guard, the license gate, the normalization and segmentation pipeline, dedup, the injection filter, and the refresh policy for devdocs.
 tags: [devdocs, ingest, llms-txt, git, openapi, html, segmentation]
-timestamp: 2026-11-29T09:15:00Z
+timestamp: 2026-11-29T16:55:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -224,6 +224,8 @@ Goal: chunk shape with heading, breadcrumb, signature, example, and explanation 
 4. Cross-check with sourcepos: if a chunk boundary would fall inside a fenced block (the splitter guarantees it does not, but the check catches regressions), merge the two candidate chunks and log a warning.
 5. A single block larger than 2× the target becomes its own chunk, never truncated.
 6. Token counts use the chars-per-4 heuristic by default. With feature `exact-tokens`, tiktoken o200k. The count is stored per chunk. Budget enforcement uses stored counts and never recounts at query time.
+
+Ingest records which extractor produced each chunk; every ingest path shipped so far segments through this one shared segmenter, so the recorded value is `segment` (the schema column and its migration live in [06](06-data-model.md) §Migrations).
 
 ## Injection filter (v0)
 

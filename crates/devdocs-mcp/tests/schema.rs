@@ -78,7 +78,7 @@ async fn connect(env: &TestEnv) -> rmcp::service::RunningService<rmcp::RoleClien
     });
     // The unit type implements `ClientHandler`, so the default client
     // behavior needs no custom handler type (the workspace declares
-    // rmcp 3.8.0, the lockfile resolves 3.9.0 — docs/implementation/08).
+    // rmcp 3.12.0, the lockfile resolves 3.12.0 — docs/implementation/08).
     ().serve(client_transport).await.expect("client start")
 }
 
@@ -304,7 +304,7 @@ async fn an_unknown_tool_is_a_protocol_error() {
 /// missing required field on `open_doc` and `verify_doc`: when an rmcp
 /// bump renames its private deserialization prefix, the envelope parse
 /// fails at the next run of `just test` (the workspace declares rmcp
-/// 3.8.0, the lockfile resolves 3.9.0 — docs/implementation/08 §MCP
+/// 3.12.0, the lockfile resolves 3.12.0 — docs/implementation/08 §MCP
 /// adapter).
 #[tokio::test]
 async fn malformed_arguments_return_the_error_envelope() {

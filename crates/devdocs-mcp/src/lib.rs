@@ -78,8 +78,8 @@ pub async fn serve(config: &Config) -> Result<(), Error> {
     let server = DevdocsServer::new(store, config.clone());
     // stdio_pipes drives the streams through the non-blocking pipe
     // driver on Linux, and falls back to the blocking handles on other
-    // platforms (the workspace declares rmcp 3.8.0, the lockfile
-    // resolves 3.9.0 — docs/implementation/08 §MCP adapter).
+    // platforms (the workspace declares rmcp 3.12.0, the lockfile
+    // resolves 3.12.0 — docs/implementation/08 §MCP adapter).
     // rmcp reports EOF and read errors the same way (`ConnectionClosed`),
     // so the guard captures the stdin read error out-of-band and the
     // `ConnectionClosed` arm tells the two cases apart.

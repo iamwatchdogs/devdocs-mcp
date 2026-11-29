@@ -3,7 +3,7 @@ type: guide
 title: Benchmark and Eval Harness
 description: The golden-set format, the eval harness implementation, the gate metrics with thresholds, run artifacts, and the regression policy that wires the research benchmark protocol into devdocs.
 tags: [devdocs, eval, benchmark, golden-set, gates]
-timestamp: 2026-11-29T16:32:34Z
+timestamp: 2026-11-29T17:05:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -124,7 +124,7 @@ The harness prints this table and writes it into `report.md`:
 | hit@5 | ≥ 0.8 | 1 |
 | p95 latency | < 400 ms | 1 |
 | Cost per 1,000 queries | ≤ $0.20 frontier-class | 3 |
-| Retrieval failures | −49% versus the Phase 1 gate report baseline | 2 |
+| Retrieval failures | −49% vs the Phase 1 gate baseline | 2 |
 | Version correctness | ≥ 0.99 | 1 |
 
 A FAIL blocks the phase transition ([12](12-roadmap-milestones.md)). An INCONCLUSIVE (suite too small for the margin, or no usable baseline report) is also a block. The protocol forbids widening the margin to fit the data (research: benchmark-protocol.md Step 2).

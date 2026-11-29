@@ -9,6 +9,14 @@ rows PASS: its Retrieval-failures row passes under the no-regression rule
 (the Phase 1 gate baseline it measures against is 0.000), so any fresh
 gate failure — a quality regression or a latency overshoot — fails the
 check.
+
+Usage:
+    python3 eval/regression_check.py [--fresh <fresh-report.md>] [baseline-report.md]
+
+The baseline report defaults to the tracked pilot report. Exit codes:
+0 — no gate regression; 1 — a gate row regressed against the tracked
+report; 2 — usage or structural error (a missing report, a malformed gate
+table, a table that does not carry exactly the expected gates).
 """
 
 import sys

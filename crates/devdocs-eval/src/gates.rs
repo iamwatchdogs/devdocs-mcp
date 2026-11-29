@@ -158,12 +158,16 @@ fn failure_gate(fresh: Fraction, baseline: Option<&BaselineFailureRate>) -> Gate
         )
     } else {
         let delta = (fresh.value() - baseline.rate) / baseline.rate;
+        // The delta prints the Unicode minus — the glyph every threshold
+        // cell uses — so the sign formats by hand (`{:+.1}` would print
+        // the ASCII one).
         (
             format!(
-                "{} fresh vs {:.3} baseline (delta {:+.1}%)",
+                "{} fresh vs {:.3} baseline (delta {}{:.1}%)",
                 fresh.display(),
                 baseline.rate,
-                delta * 100.0
+                if delta < 0.0 { "\u{2212}" } else { "+" },
+                (delta * 100.0).abs(),
             ),
             if delta <= FAILURE_DELTA {
                 GateStatus::Pass
@@ -326,11 +330,8 @@ mod tests {
     #[test]
     fn a_zero_baseline_passes_a_clean_fresh_run() {
         let m = metrics((1, 1), (1, 1), (0, 48), (1, 1));
-        let baseline = BaselineFailureRate {
-            rate: 0.0,
-            counts: Some((0, 48)),
-        };
-        let gate = gate(&m, &baseline);
+        let baseline = BaselineFailureRate { rate: 0.0 };
+        let gate = gate(&m, baseline);
         assert_eq!(gate.status, GateStatus::Pass);
         assert_eq!(
             gate.threshold,
@@ -344,11 +345,8 @@ mod tests {
     #[test]
     fn a_zero_baseline_fails_any_fresh_failure() {
         let m = metrics((1, 1), (1, 1), (1, 48), (1, 1));
-        let baseline = BaselineFailureRate {
-            rate: 0.0,
-            counts: Some((0, 48)),
-        };
-        let gate = gate(&m, &baseline);
+        let baseline = BaselineFailureRate { rate: 0.0 };
+        let gate = gate(&m, baseline);
         assert_eq!(gate.status, GateStatus::Fail);
     }
 
@@ -356,28 +354,22 @@ mod tests {
     /// (−50%) passes; a −40% delta fails.
     #[test]
     fn a_positive_baseline_judges_the_relative_delta() {
-        let baseline = BaselineFailureRate {
-            rate: 0.100,
-            counts: None,
-        };
+        let baseline = BaselineFailureRate { rate: 0.100 };
         let better = metrics((1, 1), (1, 1), (5, 100), (1, 1)); // 0.050 fresh
-        assert_eq!(gate(&better, &baseline).status, GateStatus::Pass);
+        assert_eq!(gate(&better, baseline).status, GateStatus::Pass);
         let worse = metrics((1, 1), (1, 1), (6, 100), (1, 1)); // 0.060 fresh
-        assert_eq!(gate(&worse, &baseline).status, GateStatus::Fail);
+        assert_eq!(gate(&worse, baseline).status, GateStatus::Fail);
     }
 
     /// The measured cell of the relative-delta branch names the fresh
     /// rate, the baseline, and the delta percentage.
     #[test]
     fn the_relative_delta_measured_cell_shows_all_three_values() {
-        let baseline = BaselineFailureRate {
-            rate: 0.100,
-            counts: None,
-        };
+        let baseline = BaselineFailureRate { rate: 0.100 };
         let m = metrics((1, 1), (1, 1), (5, 100), (1, 1));
-        let gate = gate(&m, &baseline);
+        let gate = gate(&m, baseline);
         assert_eq!(
-            gate.measured, "0.050 (5/100) fresh vs 0.100 baseline (delta -50.0%)",
+            gate.measured, "0.050 (5/100) fresh vs 0.100 baseline (delta −50.0%)",
             "{gate:?}"
         );
     }
@@ -401,12 +393,9 @@ mod tests {
     #[test]
     fn an_empty_fresh_denominator_is_inconclusive() {
         let m = metrics((1, 1), (1, 1), (0, 0), (1, 1));
-        let baseline = BaselineFailureRate {
-            rate: 0.5,
-            counts: None,
-        };
-        assert_eq!(gate(&m, &baseline).measured, "no denominator");
-        assert_eq!(gate(&m, &baseline).status, GateStatus::Inconclusive);
+        let baseline = BaselineFailureRate { rate: 0.5 };
+        assert_eq!(gate(&m, baseline).measured, "no denominator");
+        assert_eq!(gate(&m, baseline).status, GateStatus::Inconclusive);
     }
 
     /// The threshold constant is the protocol's −49% and never widens.
@@ -416,8 +405,8 @@ mod tests {
     }
 
     /// One Retrieval-failures row for a suite and baseline.
-    fn gate(m: &SuiteMetrics, baseline: &BaselineFailureRate) -> super::Gate {
-        evaluate(m, Some(50.0), Some(baseline))
+    fn gate(m: &SuiteMetrics, baseline: BaselineFailureRate) -> super::Gate {
+        evaluate(m, Some(50.0), Some(&baseline))
             .into_iter()
             .find(|g| g.gate == "Retrieval failures")
             .unwrap()

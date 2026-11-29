@@ -12,11 +12,6 @@ use crate::error::EvalError;
 pub struct BaselineFailureRate {
     /// The recorded failure rate.
     pub rate: f64,
-    /// The failed/total counts the value's parenthetical carries, when it
-    /// carries one (`0.000 (0/48)`). The Phase 1 report records the rate
-    /// with a note instead (`0.000 (M4 baseline pending)`), so the counts
-    /// stay absent there.
-    pub counts: Option<(usize, usize)>,
 }
 
 /// Reads the recorded failure rate out of a rendered gate report.
@@ -58,21 +53,11 @@ fn row_cells(line: &str) -> Option<(&str, &str)> {
     (!first.is_empty() && !second.is_empty()).then_some((first, second))
 }
 
-/// Parses a value cell: a leading decimal number, optionally followed by a
-/// `(hits/total)` parenthetical.
+/// Parses a value cell into the baseline: its leading decimal number. A
+/// parenthetical may follow — the raw counts on a generated report, a
+/// note on the Phase 1 one — and carries nothing the gate reads.
 fn parse_value(cell: &str) -> Option<BaselineFailureRate> {
-    let rate = parse_leading_number(cell)?;
-    let counts = cell
-        .split_once('(')
-        .and_then(|(_, rest)| rest.split_once(')'))
-        .and_then(|(inner, _)| inner.split_once('/'))
-        .and_then(|(hits, total)| {
-            Some((
-                hits.trim().parse::<usize>().ok()?,
-                total.trim().parse::<usize>().ok()?,
-            ))
-        });
-    Some(BaselineFailureRate { rate, counts })
+    parse_leading_number(cell).map(|rate| BaselineFailureRate { rate })
 }
 
 /// The decimal number the cell text starts with; `None` when the text
@@ -120,7 +105,7 @@ mod tests {
     use super::{BaselineFailureRate, load_failure_rate, parse_failure_rate};
 
     /// The Phase 1 tracked report records the rate on the gate-table row
-    /// with a free-text parenthetical and no counts.
+    /// with a free-text parenthetical.
     #[test]
     fn the_phase_1_report_row_parses_with_its_note_parenthetical() {
         let report = "\
@@ -132,16 +117,15 @@ mod tests {
 ";
         let baseline = parse_failure_rate(report).unwrap();
         assert_eq!(baseline.rate, 0.0);
-        assert_eq!(baseline.counts, None);
     }
 
-    /// A generated report carries the raw counts in the parenthetical.
+    /// A generated report carries the raw counts in the parenthetical;
+    /// the rate parse reads past it.
     #[test]
-    fn a_generated_row_parses_its_counts() {
+    fn a_generated_row_parses_its_rate_behind_the_counts() {
         let report = "| Retrieval failures | 0.021 (1/48) | −49% vs the Phase 1 gate baseline | 2 | FAIL |\n";
         let baseline = parse_failure_rate(report).unwrap();
         assert_eq!(baseline.rate, 0.021);
-        assert_eq!(baseline.counts, Some((1, 48)));
     }
 
     /// Without the gate-table row, the metrics line carries the rate.
@@ -157,7 +141,6 @@ mod tests {
 ";
         let baseline = parse_failure_rate(report).unwrap();
         assert_eq!(baseline.rate, 0.104);
-        assert_eq!(baseline.counts, Some((5, 48)));
     }
 
     /// The gate-table row wins when both carriers appear.
@@ -205,8 +188,7 @@ mod tests {
         assert_eq!(err.exit_code(), 3);
     }
 
-    /// The loaded struct carries what the gate needs: the rate and, when
-    /// the report prints them, the counts.
+    /// The loaded struct carries what the gate needs: the rate.
     #[test]
     fn load_reads_the_tracked_file_contents() {
         let dir = tempfile::tempdir().unwrap();
@@ -218,10 +200,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             load_failure_rate(&path).unwrap(),
-            Some(BaselineFailureRate {
-                rate: 0.0,
-                counts: Some((0, 48))
-            })
+            Some(BaselineFailureRate { rate: 0.0 })
         );
     }
 }

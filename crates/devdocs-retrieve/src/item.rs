@@ -60,6 +60,9 @@ pub fn to_result_item(
         version_status: status,
         content_hash: hex(&hit.content_hash),
         license_status: hit.license_status.clone(),
+        fetched_at: hit.fetched_at.clone(),
+        adapter: hit.adapter.clone(),
+        extractor: hit.extractor.clone(),
         // Attribution joins at the command layer from the declarative
         // config (docs/implementation/07 §License gate).
         attribution: None,

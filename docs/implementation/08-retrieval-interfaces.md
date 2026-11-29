@@ -3,7 +3,7 @@ type: guide
 title: Retrieval and Interfaces (L3 + L4)
 description: The hybrid retrieval pipeline, version resolution, budget enforcement, fallback ladder, the result shape, the full CLI contract, and the MCP adapter.
 tags: [devdocs, retrieval, cli, mcp, rrf, max-tokens]
-timestamp: 2026-11-18T00:00:00Z
+timestamp: 2026-11-29T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -103,6 +103,9 @@ The unified shape for CLI JSON and MCP structured output (research: retrieval-de
     "version_status": "verified",
     "content_hash": "<hex sha256>",
     "license_status": "approved_snippet",
+    "fetched_at": "2026-10-28T00:00:00Z",
+    "adapter": "llms_txt",
+    "extractor": "segment",
     "confidence": 0.94,
     "token_count": 142,
     "code_caution": false
@@ -112,6 +115,8 @@ The unified shape for CLI JSON and MCP structured output (research: retrieval-de
   "served_at": "2026-10-28T00:00:00Z"
 }
 ```
+
+`fetched_at` is the RFC 3339 time the source content was fetched, from `sources.fetched_at` ([06](06-data-model.md) §Schema). `adapter` names the ingest adapter kind that produced the source — the `sources.kind` value (`llms_txt`, `git`, `openapi`, or `html`). `extractor` names the extractor that produced the chunk text, recorded at ingest ([06](06-data-model.md) §Migrations, migration 0006). The three keys are always present: the columns are NOT NULL, so identical-DB output stays byte-identical (docs/implementation/08 §CLI contract).
 
 `code_caution` appears only when a filter rule annotated the chunk's code with a caution — the key is absent from the JSON when false, so identical-DB output stays byte-identical (docs/implementation/07 §Injection filter). A review-flagged chunk still serves, but its fused confidence carries the fixed × 0.5 penalty (docs/implementation/07 §Injection filter). The served snippet and page text pass through the output-side secret redaction (docs/implementation/09 §Secrets and redaction).
 

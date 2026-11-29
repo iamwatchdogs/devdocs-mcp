@@ -886,6 +886,9 @@ fn served_item(
         version_status: VersionStatus::Verified,
         content_hash: crate::item::hex(&chunk.content_hash),
         license_status: chunk.license_status.clone(),
+        fetched_at: chunk.fetched_at.clone(),
+        adapter: chunk.adapter.clone(),
+        extractor: chunk.extractor.clone(),
         // Attribution joins at the command layer from the declarative
         // config (docs/implementation/07 §License gate).
         attribution: None,

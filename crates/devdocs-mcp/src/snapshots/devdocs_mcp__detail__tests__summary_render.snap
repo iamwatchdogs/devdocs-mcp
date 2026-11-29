@@ -6,9 +6,12 @@ expression: "serde_json::from_str::<serde_json::Value>(&json).unwrap()"
   "next_cursor": "12",
   "results": [
     {
+      "adapter": "llms_txt",
       "attribution": "© Vercel",
       "confidence": 0.75,
       "content_hash": "deadbeef",
+      "extractor": "segment",
+      "fetched_at": "2026-01-01T00:00:00Z",
       "license_status": "approved_index",
       "ref": "docs://next.js/v16.2.9/proxy",
       "requested_version": "16.2.9",
@@ -22,9 +25,12 @@ expression: "serde_json::from_str::<serde_json::Value>(&json).unwrap()"
       "version_status": "verified"
     },
     {
+      "adapter": "llms_txt",
       "attribution": "© Vercel",
       "confidence": 0.75,
       "content_hash": "deadbeef",
+      "extractor": "segment",
+      "fetched_at": "2026-01-01T00:00:00Z",
       "license_status": "approved_index",
       "ref": "docs://next.js/v16.2.9/routing",
       "requested_version": "16.2.9",

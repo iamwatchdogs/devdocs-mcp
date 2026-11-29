@@ -72,6 +72,15 @@ pub(crate) struct SummaryItem {
     pub content_hash: String,
     /// The license status of the source.
     pub license_status: String,
+    /// The RFC 3339 time the source content was fetched
+    /// (`sources.fetched_at`). Always present, like the full item.
+    pub fetched_at: String,
+    /// The ingest adapter kind that produced the source
+    /// (`sources.kind`). Always present, like the full item.
+    pub adapter: String,
+    /// The extractor that produced the chunk text, recorded at ingest
+    /// (`chunks.extractor`). Always present, like the full item.
+    pub extractor: String,
     /// The attribution line the source's license requires, when one is
     /// recorded (docs/implementation/07 §License gate). Absent from the
     /// JSON when no attribution applies.
@@ -104,6 +113,9 @@ impl SummaryItem {
             version_status: item.version_status,
             content_hash: item.content_hash.clone(),
             license_status: item.license_status.clone(),
+            fetched_at: item.fetched_at.clone(),
+            adapter: item.adapter.clone(),
+            extractor: item.extractor.clone(),
             attribution: item.attribution.clone(),
             confidence: item.confidence,
             token_count: item.token_count,
@@ -235,6 +247,9 @@ mod tests {
             version_status: VersionStatus::Verified,
             content_hash: String::from("deadbeef"),
             license_status: String::from("approved_index"),
+            fetched_at: String::from("2026-01-01T00:00:00Z"),
+            adapter: String::from("llms_txt"),
+            extractor: String::from("segment"),
             attribution: Some(String::from("© Vercel")),
             confidence: 0.75,
             token_count: 42,

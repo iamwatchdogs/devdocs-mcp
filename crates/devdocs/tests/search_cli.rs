@@ -35,7 +35,8 @@ fn search_snapshots_the_result_envelope() {
     let mut envelope: Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
     envelope["served_at"] = Value::String(String::from("<served_at>"));
     insta::assert_json_snapshot!("search_envelope", envelope, {
-        ".results[].confidence" => "<confidence>"
+        ".results[].confidence" => "<confidence>",
+        ".results[].fetched_at" => "<fetched_at>"
     });
 }
 

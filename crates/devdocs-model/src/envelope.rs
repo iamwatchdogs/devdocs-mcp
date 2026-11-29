@@ -65,6 +65,17 @@ pub struct ResultItem {
     pub content_hash: String,
     /// The license status of the source.
     pub license_status: String,
+    /// The RFC 3339 time the source content was fetched
+    /// (`sources.fetched_at`). Always present: the key is part of the
+    /// per-DB deterministic output (docs/implementation/08 §CLI contract).
+    pub fetched_at: String,
+    /// The ingest adapter kind that produced the source
+    /// (`sources.kind`). Always present, like `fetched_at`.
+    pub adapter: String,
+    /// The extractor that produced the chunk text, recorded at ingest
+    /// (`chunks.extractor`, docs/implementation/07 §Pipeline stages).
+    /// Always present, like `fetched_at`.
+    pub extractor: String,
     /// The attribution line the source's license requires, when one is
     /// recorded (docs/implementation/07 §License gate). Absent from the
     /// JSON when no attribution applies.
@@ -284,6 +295,9 @@ mod tests {
             version_status: VersionStatus::Verified,
             content_hash: String::from("deadbeef"),
             license_status: String::from("approved_snippet"),
+            fetched_at: String::from("2026-01-01T00:00:00Z"),
+            adapter: String::from("llms_txt"),
+            extractor: String::from("segment"),
             attribution: None,
             confidence: 1.0,
             token_count: 4,
@@ -331,6 +345,9 @@ mod tests {
             version_status: VersionStatus::Verified,
             content_hash: String::from("deadbeef"),
             license_status: String::from("approved_snippet"),
+            fetched_at: String::from("2026-01-01T00:00:00Z"),
+            adapter: String::from("llms_txt"),
+            extractor: String::from("segment"),
             attribution: None,
             confidence: 1.0,
             token_count: 4,
@@ -354,6 +371,54 @@ mod tests {
         );
         let back: ResultItem = serde_json::from_str(&text).unwrap();
         assert_eq!(back, with);
+    }
+
+    /// The trust-metadata keys always serialize: `fetched_at`, `adapter`,
+    /// and `extractor` ride on every result item, even when the optional
+    /// keys are absent — the fields come from NOT NULL columns, so the
+    /// per-DB output stays deterministic and byte-identical
+    /// (docs/implementation/08 §CLI contract).
+    #[test]
+    fn result_item_always_serializes_the_trust_metadata_keys() {
+        use super::{Example, ResultItem, VersionStatus};
+
+        let base = ResultItem {
+            doc_ref: String::from("docs://acme/v1.0/intro"),
+            title: String::from("Intro"),
+            section: String::from("Intro"),
+            snippet: String::from("text"),
+            examples: Vec::<Example>::new(),
+            source_url: String::from("https://docs.acme.test/intro.md"),
+            source_commit: String::from("abc"),
+            requested_version: None,
+            served_version: String::from("1.0"),
+            version_status: VersionStatus::Verified,
+            content_hash: String::from("deadbeef"),
+            license_status: String::from("approved_snippet"),
+            fetched_at: String::from("2026-01-01T00:00:00Z"),
+            adapter: String::from("llms_txt"),
+            extractor: String::from("segment"),
+            attribution: None,
+            confidence: 1.0,
+            token_count: 4,
+            code_caution: false,
+        };
+
+        let text = serde_json::to_string(&base).unwrap();
+        assert!(
+            text.contains(r#""fetched_at":"2026-01-01T00:00:00Z""#),
+            "fetched_at must always serialize: {text}"
+        );
+        assert!(
+            text.contains(r#""adapter":"llms_txt""#),
+            "adapter must always serialize: {text}"
+        );
+        assert!(
+            text.contains(r#""extractor":"segment""#),
+            "extractor must always serialize: {text}"
+        );
+        let back: ResultItem = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, base);
     }
 
     /// The empty envelope carries the documented top-level shape and an

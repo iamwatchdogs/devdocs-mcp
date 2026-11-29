@@ -328,7 +328,8 @@ impl Gate {
             }
             "summary" => {
                 insta::assert_json_snapshot!("detail_summary_search", value, {
-                    ".served_at" => "<served_at>"
+                    ".served_at" => "<served_at>",
+                    ".results[].fetched_at" => "<fetched_at>"
                 });
                 // The expected key set derives from a full envelope item
                 // of the same query minus `examples`, so a projection

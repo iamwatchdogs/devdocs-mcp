@@ -4,15 +4,11 @@ Driven by `just eval-ci` (docs/implementation/14 §Regression gate). Every
 gate row that is PASS in the committed tracked report must still be PASS in
 the fresh run report — passed explicitly (eval-ci hands over the run dir
 its `just eval` call reported) or, by fallback, the newest one under
-eval/runs/. The accepted INCONCLUSIVE row (Retrieval failures; its M4
-baseline measurement is M11 work) never fails the check, whichever way it
-reads.
-
-Usage: regression_check.py [baseline-report] [--fresh fresh-report]
-
-Exit 0 = no regression, 1 = regression, 2 = structural error (a missing
-report or run dir, an unparseable gate table, a gate set that is not
-exactly the six expected names).
+eval/runs/. The tracked Phase 2 report (2026-11-29-pilot) carries all six
+rows PASS: its Retrieval-failures row passes under the no-regression rule
+(the Phase 1 gate baseline it measures against is 0.000), so any fresh
+gate failure — a quality regression or a latency overshoot — fails the
+check.
 """
 
 import sys
@@ -30,7 +26,7 @@ EXPECTED_GATES = {
     "Retrieval failures",
     "Version correctness",
 }
-DEFAULT_BASELINE = Path("eval/reports/2026-11-13-pilot/report.md")
+DEFAULT_BASELINE = Path("eval/reports/2026-11-29-pilot/report.md")
 RUNS = Path("eval/runs")
 
 

@@ -87,6 +87,13 @@ pub struct Hit {
     /// Whether the filter flagged the chunk for operator review; does not
     /// block the serve (docs/implementation/07 §Injection filter).
     pub review_flagged: bool,
+    /// The RFC 3339 time the source content was fetched (`sources.fetched_at`).
+    pub fetched_at: String,
+    /// The ingest adapter kind that produced the source (`sources.kind`).
+    pub adapter: String,
+    /// The extractor that produced the chunk text (`chunks.extractor`,
+    /// docs/implementation/07 §Pipeline stages).
+    pub extractor: String,
 }
 
 impl Hit {
@@ -129,7 +136,8 @@ pub(crate) fn section_path(
 /// The chunk and source columns both queries share, in a fixed order:
 /// `chunk_id, source_id, library, version, section_path, symbol, text,
 /// token_count, content_hash, origin_url, commit_sha, license_status,
-/// page_url, code_caution, review_flagged` at indices 0..15.
+/// page_url, code_caution, review_flagged` at indices 0..15, then
+/// `extractor, adapter, fetched_at` at indices 15..18.
 struct BaseColumns {
     chunk_id: i64,
     source_id: i64,
@@ -146,6 +154,9 @@ struct BaseColumns {
     page_url: Option<String>,
     code_caution: bool,
     review_flagged: bool,
+    extractor: String,
+    adapter: String,
+    fetched_at: String,
 }
 
 /// Reads [`BaseColumns`] from a row laid out at the shared column order.
@@ -167,6 +178,9 @@ fn base_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<BaseColumns> {
         page_url: row.get(12)?,
         code_caution: row.get(13)?,
         review_flagged: row.get(14)?,
+        extractor: row.get(15)?,
+        adapter: row.get(16)?,
+        fetched_at: row.get(17)?,
     })
 }
 
@@ -184,7 +198,7 @@ fn hash_bytes(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<[u8; 32]>
 }
 
 /// Maps an FTS row laid out at the shared column order to a [`Hit`] with
-/// its `snippet()` fragment and bm25 rank (indices 15, 16).
+/// its `snippet()` fragment and bm25 rank (indices 18, 19).
 fn fts_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
     let base = base_columns(row)?;
     Ok(Hit {
@@ -195,10 +209,10 @@ fn fts_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
         section_path: base.section_path,
         symbol: base.symbol,
         symbol_kind: None,
-        snippet: Some(row.get(15)?),
+        snippet: Some(row.get(18)?),
         text: base.text,
         token_count: base.token_count,
-        rank: Some(row.get(16)?),
+        rank: Some(row.get(19)?),
         content_hash: base.content_hash,
         source_url: base.source_url,
         source_commit: base.source_commit,
@@ -206,6 +220,9 @@ fn fts_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
         page_url: base.page_url,
         code_caution: base.code_caution,
         review_flagged: base.review_flagged,
+        fetched_at: base.fetched_at,
+        adapter: base.adapter,
+        extractor: base.extractor,
     })
 }
 
@@ -220,7 +237,7 @@ fn plain_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
         version: base.version,
         section_path: base.section_path,
         symbol: base.symbol,
-        symbol_kind: row.get(15)?,
+        symbol_kind: row.get(18)?,
         snippet: None,
         text: base.text,
         token_count: base.token_count,
@@ -232,6 +249,9 @@ fn plain_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
         page_url: base.page_url,
         code_caution: base.code_caution,
         review_flagged: base.review_flagged,
+        fetched_at: base.fetched_at,
+        adapter: base.adapter,
+        extractor: base.extractor,
     })
 }
 
@@ -240,17 +260,19 @@ fn plain_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
 /// `source_id`, `library`, `version`, `section_path`, the symbol slot,
 /// `text`, `token_count`, `content_hash`, `origin_url`, `commit_sha`,
 /// `license_status`, `page_url`, `code_caution`, `review_flagged` at
-/// indices 0..15. Each query appends its query-specific suffix columns
-/// behind them. The `$symbol` slot is the only difference between
-/// [`BASE_COLUMNS`] and [`SYMBOL_BASE_COLUMNS`], so a column added to one
-/// list cannot silently miss the other.
+/// indices 0..15, then `extractor`, the source `kind` as `adapter`, and
+/// `fetched_at` at indices 15..18. Each query appends its query-specific
+/// suffix columns behind them. The `$symbol` slot is the only difference
+/// between [`BASE_COLUMNS`] and [`SYMBOL_BASE_COLUMNS`], so a column
+/// added to one list cannot silently miss the other.
 macro_rules! base_columns {
     ($symbol:literal) => {
         concat!(
             "c.chunk_id, c.source_id, s.library, s.version, c.section_path, ",
             $symbol,
             "c.text, c.token_count, c.content_hash, s.origin_url, s.commit_sha, \
-             s.license_status, c.page_url, c.code_caution, c.review_flagged"
+             s.license_status, c.page_url, c.code_caution, c.review_flagged, \
+             c.extractor, s.kind AS adapter, s.fetched_at"
         )
     };
 }
@@ -265,7 +287,7 @@ const BASE_COLUMNS: &str = base_columns!("c.symbol, ");
 const SYMBOL_BASE_COLUMNS: &str = base_columns!("sym.symbol, ");
 
 /// The FTS suffix columns behind [`BASE_COLUMNS`]: the `snippet()` fragment
-/// at index 15 and the bm25 rank at index 16, with the documented weights.
+/// at index 18 and the bm25 rank at index 19, with the documented weights.
 const FTS_COLUMNS: &str = "snippet(chunks_fts, 1, '<mark>', '</mark>', '…', 16), \
      bm25(chunks_fts, 5.0, 1.0)";
 

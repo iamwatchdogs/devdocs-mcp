@@ -53,6 +53,10 @@ pub struct NewChunk {
     /// content-derived and survives a release
     /// (docs/implementation/07 §Injection filter).
     pub code_caution: bool,
+    /// The extractor that produced the chunk text, recorded at ingest
+    /// (docs/implementation/07 §Pipeline stages); stored in
+    /// `chunks.extractor`.
+    pub extractor: String,
 }
 
 /// A documented symbol and its kind, stored in `chunks.symbol` and
@@ -421,7 +425,7 @@ fn insert_chunks(
         .prepare(
             "INSERT INTO chunks(source_id, content_hash, section_path, symbol, text, \
              token_count, ordinal, page_url, quarantined, review_flagged, rule_names, \
-             code_caution) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             code_caution, extractor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )
         .map_err(StoreError::Sql)?;
     for chunk in chunks {
@@ -445,6 +449,7 @@ fn insert_chunks(
                 i64::from(chunk.review_flagged),
                 rule_names,
                 i64::from(chunk.code_caution),
+                chunk.extractor,
             ])
             .map_err(StoreError::Sql)?;
         let chunk_id = tx.last_insert_rowid();

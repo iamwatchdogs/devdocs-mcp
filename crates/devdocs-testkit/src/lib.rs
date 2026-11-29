@@ -276,6 +276,9 @@ pub fn sample_hit(chunk_id: i64, token_count: u32) -> devdocs_store::Hit {
         license_status: "approved_index".to_owned(),
         code_caution: false,
         review_flagged: false,
+        fetched_at: String::new(),
+        adapter: String::new(),
+        extractor: String::new(),
     }
 }
 

@@ -342,6 +342,7 @@ mod tests {
                 review_flagged: false,
                 rule_names: Vec::new(),
                 code_caution: false,
+                extractor: String::from("segment"),
             })
             .collect();
         store.publish_generation(&record, &new_chunks).unwrap();

@@ -51,6 +51,7 @@ fn published_sources_list_in_order() {
         review_flagged: false,
         rule_names: Vec::new(),
         code_caution: false,
+        extractor: String::from("segment"),
     }];
     store
         .publish_generation(
@@ -115,6 +116,7 @@ fn a_corrupt_license_status_fails_the_listing() {
                 review_flagged: false,
                 rule_names: Vec::new(),
                 code_caution: false,
+                extractor: String::from("segment"),
             }],
         )
         .unwrap();

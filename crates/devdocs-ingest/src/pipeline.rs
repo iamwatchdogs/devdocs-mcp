@@ -726,6 +726,10 @@ impl<'a> IngestJob<'a> {
                     review_flagged,
                     rule_names,
                     code_caution: report.code_caution,
+                    // Both adapters (llms_txt and git) segment through the
+                    // one shared segmenter, so 'segment' is the recorded
+                    // extractor (docs/implementation/07 §Pipeline stages).
+                    extractor: String::from("segment"),
                 });
             }
             run.events.pages += 1;

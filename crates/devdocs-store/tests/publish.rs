@@ -67,7 +67,34 @@ fn chunk(ordinal: u32, symbol: Option<(&str, &str)>, body: &str) -> NewChunk {
         review_flagged: false,
         rule_names: Vec::new(),
         code_caution: false,
+        extractor: String::from("segment"),
     }
+}
+
+/// The trust metadata round-trips: the published chunk reads back with
+/// the extractor it was published under, and the read joins the source's
+/// adapter kind and fetch time (docs/implementation/06 §Migrations,
+/// migration 0006).
+#[test]
+fn published_chunk_reads_back_its_extractor_and_source_metadata() {
+    let rig = rig();
+    rig.store
+        .publish_generation(
+            &source(LicenseStatus::ApprovedIndex),
+            &[chunk(0, None, "A body to publish.")],
+        )
+        .unwrap();
+
+    let source_id = rig
+        .store
+        .find_source("next.js", "16.2.9")
+        .unwrap()
+        .expect("the published source resolves");
+    let hits = rig.store.source_chunks(source_id).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].extractor, "segment");
+    assert_eq!(hits[0].adapter, "llms_txt");
+    assert_eq!(hits[0].fetched_at, "2025-10-09T08:53:20Z");
 }
 
 /// The audit-trail row count.

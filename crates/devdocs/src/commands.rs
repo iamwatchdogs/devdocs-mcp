@@ -61,6 +61,7 @@ pub fn run_search(
     version: Option<&str>,
     limit: Option<u32>,
     cursor: Option<u64>,
+    session: Option<&str>,
 ) -> Result<ResultEnvelope, Error> {
     let store = wiring::open_store(config, false)?;
     let plan = devdocs_retrieve::Plan {
@@ -68,7 +69,7 @@ pub fn run_search(
         max_tokens: config.search.max_tokens_default,
         rrf_k: config.search.rrf_k,
         cursor,
-        session: None,
+        session: session.map(str::to_owned),
     };
     let query = devdocs_retrieve::Query::new(query, library, version);
     let project = project_dir()?;

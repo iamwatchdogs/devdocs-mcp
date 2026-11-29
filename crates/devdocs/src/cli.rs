@@ -116,6 +116,11 @@ pub enum Command {
         /// Resume after the last served chunk id from a truncated page.
         #[arg(long)]
         cursor: Option<u64>,
+        /// Serve under one session: already-served chunks down-rank
+        /// behind unserved ones (docs/implementation/08 §Session dedup).
+        /// The id stays local and never appears in logs.
+        #[arg(long, value_name = "SESSION_ID")]
+        session: Option<String>,
     },
     /// Exact symbol lookup.
     Symbol {
@@ -354,6 +359,7 @@ pub fn run(cli: &Cli) -> Result<(), Error> {
             version,
             limit,
             cursor,
+            session,
         } => run_search_command(
             cli,
             query,
@@ -361,6 +367,7 @@ pub fn run(cli: &Cli) -> Result<(), Error> {
             version.as_deref(),
             *limit,
             *cursor,
+            session.as_deref(),
         ),
         Command::Open { doc_ref, cursor } => run_open_command(cli, doc_ref, *cursor),
         Command::Verify { doc_ref } => run_verify_command(cli, doc_ref),
@@ -602,9 +609,11 @@ fn run_search_command(
     version: Option<&str>,
     limit: Option<u32>,
     cursor: Option<u64>,
+    session: Option<&str>,
 ) -> Result<(), Error> {
     let config = Config::load(&overrides(cli))?;
-    let envelope = crate::commands::run_search(&config, query, library, version, limit, cursor)?;
+    let envelope =
+        crate::commands::run_search(&config, query, library, version, limit, cursor, session)?;
     if cli.json {
         print_line(&envelope)
     } else {

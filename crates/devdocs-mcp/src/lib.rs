@@ -142,6 +142,11 @@ pub struct SearchParams {
     /// The output budget in tokens. The config default applies when
     /// absent.
     pub max_tokens: Option<u64>,
+    /// The session id the query serves under: already-served chunks
+    /// down-rank behind unserved ones within that session
+    /// (docs/implementation/08 §Session dedup). The id stays local and
+    /// never appears in logs.
+    pub session: Option<String>,
 }
 
 /// The `open_doc` tool parameters (docs/implementation/08 §MCP adapter).
@@ -205,7 +210,12 @@ impl DevdocsServer {
                 .unwrap_or(self.config.search.max_tokens_default),
             rrf_k: self.config.search.rrf_k,
             cursor: None,
-            session: None,
+            // The session rides into the same retrieve core the CLI
+            // drives: one core records and down-ranks identically on
+            // both edges (docs/implementation/08 §Session dedup). No
+            // new await point: the value moves into the blocking task
+            // with the plan.
+            session: params.0.session.clone(),
         };
         let query = devdocs_retrieve::Query::new(
             &params.0.query,

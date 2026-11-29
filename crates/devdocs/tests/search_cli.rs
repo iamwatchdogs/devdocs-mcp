@@ -729,3 +729,66 @@ fn a_quarantined_only_match_exits_two_with_the_quarantine_hint() {
         "stderr: {stderr}"
     );
 }
+
+/// The `ref` values of one result envelope, in served order.
+fn result_refs(envelope: &Value) -> Vec<String> {
+    envelope["results"]
+        .as_array()
+        .expect("the results array")
+        .iter()
+        .map(|item| {
+            item["ref"]
+                .as_str()
+                .expect("an item carries its ref")
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Session dedup over the CLI (docs/implementation/08 §Session dedup):
+/// a repeated identical query under one session reorders the output —
+/// the served chunks down-rank behind unserved ones, so every page
+/// serves new content until the corpus exhausts — and once every
+/// candidate is served, the escape valve re-serves a page rather than
+/// missing, so the pack never comes back empty.
+#[test]
+fn a_session_down_ranks_served_chunks_and_never_serves_an_empty_pack() {
+    let (env, config) = indexed_env();
+    let cfg = ["--config", config.to_str().expect("config path")];
+    let args = [
+        "search",
+        "the",
+        "--session",
+        "cli-s1",
+        "--limit",
+        "1",
+        "--json",
+        cfg[0],
+        cfg[1],
+    ];
+
+    // Each page serves one chunk; pages stay distinct while unserved
+    // candidates remain, and the first repeat is the exhausted session
+    // re-serving (never a miss, never an empty pack).
+    let mut pages: Vec<Vec<String>> = Vec::new();
+    for _ in 0..8 {
+        let (code, stdout, stderr) = output(env.cmd(), &args);
+        assert_eq!(code, 0, "every page serves: {stdout:?} {stderr:?}");
+        let page: Value = serde_json::from_str(stdout.trim()).expect("the envelope parses");
+        let refs = result_refs(&page);
+        assert_eq!(refs.len(), 1, "the limit cut the page to one: {page}");
+        assert!(!refs.is_empty(), "the pack is never empty (escape valve)");
+        if pages.contains(&refs) {
+            break;
+        }
+        pages.push(refs);
+    }
+    assert!(
+        pages.len() >= 2,
+        "the down-rank reordered the output: {pages:?}"
+    );
+    assert!(
+        pages.len() < 8,
+        "pagination exhausted the corpus within the cap: {pages:?}"
+    );
+}

@@ -50,6 +50,9 @@ pub struct CorpusQuery {
     pub outcome: Outcome,
     /// The `error` code the miss envelope must carry; `None` for a hit.
     pub expected_error: Option<&'static str>,
+    /// The session id the search serves under, when the entry carries
+    /// one (docs/implementation/08 §Session dedup).
+    pub session: Option<&'static str>,
 }
 
 /// One `Search` hit with no scope: a plain phrase over the corpus.
@@ -64,6 +67,7 @@ const fn plain(query: &'static str) -> CorpusQuery {
         doc_ref: None,
         outcome: Outcome::Hit,
         expected_error: None,
+        session: None,
     }
 }
 
@@ -83,6 +87,7 @@ const fn scoped(
         doc_ref: None,
         outcome: Outcome::Hit,
         expected_error: None,
+        session: None,
     }
 }
 
@@ -103,6 +108,7 @@ const fn miss(
         doc_ref: None,
         outcome: Outcome::Miss,
         expected_error: Some(code),
+        session: None,
     }
 }
 
@@ -118,6 +124,7 @@ const fn budgeted(query: &'static str, max_tokens: u64) -> CorpusQuery {
         doc_ref: None,
         outcome: Outcome::Hit,
         expected_error: None,
+        session: None,
     }
 }
 
@@ -138,6 +145,7 @@ const fn open(
         doc_ref: Some(doc_ref),
         outcome,
         expected_error,
+        session: None,
     }
 }
 
@@ -154,6 +162,7 @@ const fn detailed(query: &'static str, detail: &'static str) -> CorpusQuery {
         doc_ref: None,
         outcome: Outcome::Hit,
         expected_error: None,
+        session: None,
     }
 }
 
@@ -171,6 +180,7 @@ const fn verify(doc_ref: &'static str) -> CorpusQuery {
         doc_ref: Some(doc_ref),
         outcome: Outcome::Hit,
         expected_error: None,
+        session: None,
     }
 }
 

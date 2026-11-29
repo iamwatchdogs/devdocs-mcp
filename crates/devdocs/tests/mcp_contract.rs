@@ -123,6 +123,10 @@ impl Gate {
                     args.push(String::from("--version"));
                     args.push(version.to_owned());
                 }
+                if let Some(session) = entry.session {
+                    args.push(String::from("--session"));
+                    args.push(session.to_owned());
+                }
                 args
             }
             Kind::Open => vec![
@@ -166,6 +170,9 @@ impl Gate {
                 }
                 if let Some(version) = entry.version {
                     map["version"] = json!(version);
+                }
+                if let Some(session) = entry.session {
+                    map["session"] = json!(session);
                 }
                 if let Some(detail) = entry.detail {
                     map["detail"] = json!(detail);
@@ -571,6 +578,137 @@ async fn verify_doc_matches_the_cli_hash() {
         gate.compare_verify(&format!("verify[{index}]"), entry)
             .await;
     }
+}
+
+/// Sessioned search parity: the same query sequence under distinct
+/// session ids per side — each side evolves its own trajectory state in
+/// the shared index, so every step must stay byte-identical minus
+/// `served_at` (docs/implementation/08 §Session dedup; the gate proves
+/// the CLI and MCP paths drive the same retrieve core).
+#[tokio::test]
+async fn sessioned_search_sequences_match_the_cli_byte_for_byte() {
+    let gate = Gate::contract().await;
+    let entries: Vec<&CorpusQuery> = CORPUS.iter().filter(|e| is_plain(e)).take(3).collect();
+    // The sequence repeats its first entry, so the accumulated
+    // trajectory of one session down-ranks on both sides identically.
+    let sequence = [0usize, 1, 0];
+    for (step, index) in sequence.iter().enumerate() {
+        let cli_entry = CorpusQuery {
+            session: Some("parity-cli"),
+            ..entries[*index].clone()
+        };
+        let mcp_entry = CorpusQuery {
+            session: Some("parity-mcp"),
+            ..entries[*index].clone()
+        };
+        let result = gate.mcp_call(&mcp_entry).await;
+        assert_eq!(
+            result.is_error,
+            Some(false),
+            "step {step}: a sessioned hit must serve"
+        );
+        let text = mcp_text(&result).to_owned();
+        let args = gate.cli_args(&cli_entry);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, stdout, stderr) = gate.cli(&arg_refs);
+        assert_eq!(code, 0, "step {step}: stdout {stdout:?} stderr {stderr:?}");
+        assert_eq!(
+            common::strip_served_at(&text),
+            common::strip_served_at(&stdout),
+            "step {step}: the sessioned envelopes must be byte-identical except served_at"
+        );
+    }
+}
+
+/// The session dedup crosses the edges: the CLI's first query records
+/// its page under one session id, and the MCP query in the same session
+/// down-ranks those chunks — the served refs never overlap, and the
+/// trajectory holds exactly the two recorded ids
+/// (docs/implementation/08 §Session dedup: one retrieve core records
+/// identically on both edges).
+#[tokio::test]
+async fn a_shared_session_down_ranks_across_the_edges() {
+    let gate = Gate::contract().await;
+    // `widget` matches seven corpus chunks, and the 30-token budget cuts
+    // each page to its first item, so both pages serve exactly one chunk
+    // and the second page must name an unserved one.
+    let base = CORPUS
+        .iter()
+        .find(|e| is_plain(e) && e.query == "first widget project")
+        .map(|e| CorpusQuery {
+            query: "widget",
+            max_tokens: Some(30),
+            ..e.clone()
+        })
+        .expect("the plain slice carries a widget query");
+    let cli_entry = CorpusQuery {
+        session: Some("parity-shared"),
+        ..base.clone()
+    };
+    let mcp_entry = CorpusQuery {
+        session: Some("parity-shared"),
+        ..base.clone()
+    };
+
+    // The CLI page first: one served ref recorded under the session.
+    let args = gate.cli_args(&cli_entry);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, stdout, stderr) = gate.cli(&arg_refs);
+    assert_eq!(code, 0, "the cli page serves: {stdout:?} {stderr:?}");
+    let cli_envelope: Value = serde_json::from_str(stdout.trim()).expect("the envelope parses");
+    let cli_refs = refs(&cli_envelope);
+    assert_eq!(
+        cli_refs.len(),
+        1,
+        "the budget cut the page to one: {cli_envelope}"
+    );
+
+    // The MCP page in the same session: an unserved chunk, never the
+    // chunk the CLI page served.
+    let result = gate.mcp_call(&mcp_entry).await;
+    assert_eq!(result.is_error, Some(false), "the mcp page must serve");
+    let mcp_envelope: Value = serde_json::from_str(mcp_text(&result)).expect("the envelope parses");
+    let mcp_refs = refs(&mcp_envelope);
+    assert_eq!(
+        mcp_refs.len(),
+        1,
+        "the budget cut the page to one: {mcp_envelope}"
+    );
+    for cli_ref in &cli_refs {
+        assert!(
+            !mcp_refs.contains(cli_ref),
+            "the mcp page re-served {cli_ref} from the cli page"
+        );
+    }
+
+    // The trajectory holds exactly the two ids the two edges packed.
+    let served: Vec<i64> = {
+        let conn = rusqlite::Connection::open(gate.env.root.join("data").join("docs.db"))
+            .expect("the index opens");
+        let mut stmt = conn
+            .prepare("SELECT chunk_id FROM session_trajectory WHERE session_id = 'parity-shared'")
+            .expect("the trajectory reads");
+        stmt.query_map([], |row| row.get(0))
+            .expect("the rows map")
+            .collect::<Result<Vec<i64>, _>>()
+            .expect("the rows read")
+    };
+    assert_eq!(served.len(), 2, "one id per edge: {served:?}");
+}
+
+/// The `ref` values of one result envelope, in served order.
+fn refs(envelope: &Value) -> Vec<String> {
+    envelope["results"]
+        .as_array()
+        .expect("the results array")
+        .iter()
+        .map(|item| {
+            item["ref"]
+                .as_str()
+                .expect("an item carries its ref")
+                .to_owned()
+        })
+        .collect()
 }
 
 /// `verify_doc` on a hash-drifted chunk answers the `HASH_MISMATCH`

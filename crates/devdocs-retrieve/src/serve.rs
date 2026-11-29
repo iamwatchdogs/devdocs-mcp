@@ -37,10 +37,15 @@ pub struct Plan {
     /// The resume point: the last served chunk id (`search`) or the char
     /// offset (`open`) the next page continues after.
     pub cursor: Option<u64>,
+    /// The session id the search serves under (`--session`, docs/08
+    /// §Session dedup). `None` — the eval and open/verify paths — reads
+    /// and writes no trajectory state at all.
+    pub session: Option<String>,
 }
 
 impl Plan {
-    /// The documented defaults: limit 8, max-tokens 2000, k 60, no cursor.
+    /// The documented defaults: limit 8, max-tokens 2000, k 60, no cursor,
+    /// no session.
     #[must_use]
     pub fn defaults() -> Self {
         Self {
@@ -48,6 +53,7 @@ impl Plan {
             max_tokens: 2000,
             rrf_k: crate::fusion::RRF_K_DEFAULT,
             cursor: None,
+            session: None,
         }
     }
 }
@@ -190,11 +196,7 @@ pub fn search_packed(
     let penalized = apply_review_penalty(fused);
     let penalized = resume_after_cursor(penalized, plan.cursor)?;
 
-    let packed = pack(
-        penalized,
-        usize::try_from(plan.limit).unwrap_or(usize::MAX),
-        plan.max_tokens,
-    );
+    let packed = session_partition_and_pack(store, penalized, plan)?;
     Ok(PackedSearch {
         items: packed.items,
         truncated: packed.truncated,
@@ -204,6 +206,70 @@ pub fn search_packed(
         requested_text,
         symbol_rung_hits,
     })
+}
+
+/// The session dedup stage (docs/implementation/08 §Session dedup), the
+/// last fused-list stage before the budget pack: with a session id, the
+/// already-served chunks stably partition behind the unserved ones — both
+/// partitions keep fused order, ties by chunk id included — and the pack
+/// walks the unserved partition first. The stage sits after
+/// [`resume_after_cursor`], so a paginated session query continues inside
+/// the unserved partition instead of skipping it.
+///
+/// The escape valve: a served chunk enters the pack only after every
+/// unserved fused candidate is packed — because the pack simply walks the
+/// reordered list. A fully exhausted session (an identical re-query whose
+/// every fused candidate is already served) therefore re-serves the same
+/// page rather than missing, which keeps the packer's never-drops-rank-1
+/// contract (docs/implementation/08 §Fusion and budget) and the
+/// miss-envelope contract intact.
+///
+/// Recording happens here, inside the retrieve core after the pack, so
+/// the CLI and the MCP paths record identically: exactly the packed chunk
+/// ids land in `session_trajectory` under the current instant. A
+/// sessionless plan touches no trajectory state — no read, no write — so
+/// the sessionless output stays byte-identical
+/// (docs/implementation/08 §CLI contract). The miss paths (nothing
+/// fused) return before this stage and record nothing.
+///
+/// # Errors
+/// [`RetrieveError::Store`] when the trajectory read or the recording
+/// fails — surfaced, not swallowed.
+fn session_partition_and_pack(
+    store: &Store,
+    fused: Vec<(Hit, f64)>,
+    plan: &Plan,
+) -> Result<crate::budget::Packed, RetrieveError> {
+    let Some(session) = plan.session.as_deref() else {
+        return Ok(pack(
+            fused,
+            usize::try_from(plan.limit).unwrap_or(usize::MAX),
+            plan.max_tokens,
+        ));
+    };
+    let served: std::collections::HashSet<i64> =
+        store.served_chunk_ids(session)?.into_iter().collect();
+    // The stable partition: unserved keep their fused order first, the
+    // already-served follow in fused order — the only reordering the
+    // stage applies.
+    let mut unserved = Vec::with_capacity(fused.len());
+    let mut already_served = Vec::new();
+    for pair in fused {
+        if served.contains(&pair.0.chunk_id) {
+            already_served.push(pair);
+        } else {
+            unserved.push(pair);
+        }
+    }
+    unserved.extend(already_served);
+    let packed = pack(
+        unserved,
+        usize::try_from(plan.limit).unwrap_or(usize::MAX),
+        plan.max_tokens,
+    );
+    let packed_ids: Vec<i64> = packed.items.iter().map(|(hit, _)| hit.chunk_id).collect();
+    store.record_served(session, &packed_ids, &now_rfc3339())?;
+    Ok(packed)
 }
 
 /// The exact symbol lookup (docs/08 §CLI contract: `devdocs symbol

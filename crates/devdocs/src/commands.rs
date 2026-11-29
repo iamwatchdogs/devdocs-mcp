@@ -68,6 +68,7 @@ pub fn run_search(
         max_tokens: config.search.max_tokens_default,
         rrf_k: config.search.rrf_k,
         cursor,
+        session: None,
     };
     let query = devdocs_retrieve::Query::new(query, library, version);
     let project = project_dir()?;
@@ -129,6 +130,7 @@ pub fn run_symbol(
         max_tokens: config.search.max_tokens_default,
         rrf_k: config.search.rrf_k,
         cursor,
+        session: None,
     };
     let mut envelope = devdocs_retrieve::serve::symbol(&store, library, version, symbol, &plan)
         .map_err(wiring::map_retrieve_error)?;

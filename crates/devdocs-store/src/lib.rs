@@ -15,6 +15,7 @@ mod publish;
 mod quarantine;
 mod query;
 mod search;
+mod session;
 mod store;
 
 pub use error::StoreError;

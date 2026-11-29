@@ -3,7 +3,7 @@ type: guide
 title: Data Model
 description: The complete SQLite schema for devdocs, the FTS5 configuration, the migration system, and the hashing policy. Targets SQLite 3.54 bundled in rusqlite 0.41.
 tags: [devdocs, sqlite, fts5, schema, migrations]
-timestamp: 2026-11-29T00:00:00Z
+timestamp: 2026-11-29T12:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -122,6 +122,8 @@ CREATE TABLE session_trajectory (
   PRIMARY KEY (session_id, chunk_id)
 );
 ```
+
+`session_trajectory` carries no TTL and no eviction in v1: it is local SQLite (docs/implementation/09 §Local storage controls), one row per `(session, chunk)` pair, deduplicated by the primary key — a re-served chunk keeps its first served-at instant, so the table grows by one row per distinct served chunk per session and never rewrites. A chunk delete cascades into the table (the `ON DELETE CASCADE` above), so a re-sync that replaces generations clears the affected dedup state. No decay applies. A prune command is future work; the serving contract lives in docs/implementation/08 §Session dedup.
 
 ## License-gate state (migration 0004)
 

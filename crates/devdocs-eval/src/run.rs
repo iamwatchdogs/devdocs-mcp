@@ -256,6 +256,7 @@ fn resolve_plan(config: &Path) -> Result<Plan, EvalError> {
         max_tokens: resolved.search.max_tokens_default,
         rrf_k: resolved.search.rrf_k,
         cursor: None,
+        session: None,
     })
 }
 

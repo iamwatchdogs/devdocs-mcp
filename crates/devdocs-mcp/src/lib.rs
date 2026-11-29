@@ -205,6 +205,7 @@ impl DevdocsServer {
                 .unwrap_or(self.config.search.max_tokens_default),
             rrf_k: self.config.search.rrf_k,
             cursor: None,
+            session: None,
         };
         let query = devdocs_retrieve::Query::new(
             &params.0.query,

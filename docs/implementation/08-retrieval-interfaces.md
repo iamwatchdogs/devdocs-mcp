@@ -3,7 +3,7 @@ type: guide
 title: Retrieval and Interfaces (L3 + L4)
 description: The hybrid retrieval pipeline, version resolution, budget enforcement, fallback ladder, the result shape, the full CLI contract, and the MCP adapter.
 tags: [devdocs, retrieval, cli, mcp, rrf, max-tokens]
-timestamp: 2026-11-29T00:00:00Z
+timestamp: 2026-11-29T12:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -120,7 +120,21 @@ The unified shape for CLI JSON and MCP structured output (research: retrieval-de
 
 `code_caution` appears only when a filter rule annotated the chunk's code with a caution — the key is absent from the JSON when false, so identical-DB output stays byte-identical (docs/implementation/07 §Injection filter). A review-flagged chunk still serves, but its fused confidence carries the fixed × 0.5 penalty (docs/implementation/07 §Injection filter). The served snippet and page text pass through the output-side secret redaction (docs/implementation/09 §Secrets and redaction).
 
-Session dedup: with `--session <id>` (and session id in MCP calls), served chunk ids land in `session_trajectory`, and later queries in the same session down-rank already-served chunks instead of re-serving identical text (research: retrieval-design.md §3.8. The Ref measurement motivating it: −5,500 tokens average per request).
+## Session dedup
+
+With `--session <id>` (and the `session` parameter on MCP `search_docs` calls), served chunk ids land in `session_trajectory` (docs/implementation/06 §session_trajectory), and later queries in the same session down-rank already-served chunks instead of re-serving identical text (research: retrieval-design.md §3.8. The Ref measurement motivating it: −5,500 tokens average per request).
+
+The down-rank is a stable partition, not a score multiplier: when a session id is present, the serve core loads the session's served chunk ids and stably partitions the fused list — the unserved chunks first in fused order, the already-served chunks after in fused order, ties by chunk id preserved inside each partition. The budget pack then walks the reordered list. Given the same database and the same trajectory state, the partition is deterministic.
+
+Placement: the partition runs after the cursor cut and before the pack. `--cursor` is positional on the fused list, so cutting first means page 2 of a paginated session query continues inside the unserved partition — within the unserved partition the raw fused order holds — instead of skipping unserved content.
+
+Escape valve: an already-served chunk packs only after every unserved fused candidate has been packed — the direct consequence of the pack walking the reordered list. A fully exhausted session (an identical re-query whose every fused candidate is already served) therefore re-serves the same page rather than delivering a miss envelope; this keeps the packer's never-silently-drops-the-top-result contract (§Fusion and budget) and the miss-envelope contract intact.
+
+Scope: the search path only. `open` and `verify` are deliberate single-ref reads — a ref names exactly one section, so there is nothing to down-rank.
+
+Recording: after the pack, and only when a session id is present, the serve core records exactly the packed (served) chunk ids into `session_trajectory` with the current RFC 3339 instant, `INSERT OR IGNORE` — the primary key `(session_id, chunk_id)` deduplicates, so a re-served chunk keeps its first served-at instant. The recording happens inside the retrieve core, so the CLI and the MCP paths record identically (§MCP adapter). The miss paths (nothing fused) record nothing. A session absent from the plan has zero effect: no trajectory read, no trajectory write.
+
+No TTL or eviction exists on the table in v1 (docs/implementation/06 §session_trajectory); a prune command is future work. Session ids never reach any log (§CLI contract: logs carry provenance, not content).
 
 Ref derivation: `docs://<library>/v<version>/<page>@<path>[#<fragment>]` — the page part qualifies the served page and is optional. The page is the chunk's page URL path relative to the source root (the path component of the linked page URL after the authority); a chunk without a usable page URL derives the page-less form. A chunk with an empty section path (content before the first heading), and any path segment whose heading has no ASCII alphanumerics (non-ASCII or punctuation-only text slugs to empty), gets the placeholder segment `index` in its path — `docs://<library>/v<version>/index`. A symbol that slugs to empty leaves the fragment out.
 
@@ -162,7 +176,7 @@ Contract properties (research: architecture.md §L4, GEM §5 checklist):
 - JSON mode: `--json` prints the result envelope to stdout and nothing else. Logs always go to stderr.
 - Non-TTY auto-detection: no spinners, no colors, no tables when stdout is not a terminal. Progress goes to stderr as plain lines.
 - Bounded output everywhere: `--max-tokens` caps every read path. `--limit` caps result count (default 8).
-- Deterministic ordering: fusion order, ties by chunk id. Identical DB state gives byte-identical `--json` output. Byte-identity excludes the `served_at` wall-clock field (the comparison rule for the CLI, the MCP (#12), and the embeddings (#20) tickets).
+- Deterministic ordering: fusion order, ties by chunk id. Identical DB state gives byte-identical `--json` output. Byte-identity excludes the `served_at` wall-clock field (the comparison rule for the CLI, the MCP (#12), and the embeddings (#20) tickets). With a session id, identity is defined per identical DB **and** identical trajectory state; the sessionless rule — DB state alone — is unchanged, because a sessionless run reads and writes no trajectory state (§Session dedup).
 - Pagination: `--cursor C` resumes a truncated page — for `search` the cursor is the last served chunk id, for `open` the character offset into the chunk.
 - Exit codes 0/1/2/3/4 per [05](05-architecture.md) (usage errors remap clap's default 2 to 1).
 

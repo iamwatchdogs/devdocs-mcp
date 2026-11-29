@@ -1,4 +1,4 @@
-//! The session trajectory (docs/implementation/06 §`session_trajectory`,
+//! The session trajectory (docs/implementation/06 §Schema,
 //! docs/implementation/08 §Session dedup): the per-session record of the
 //! chunk ids a search already served, so a later query in the same session
 //! down-ranks them. The serving core reads and writes it through these

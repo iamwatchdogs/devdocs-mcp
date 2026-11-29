@@ -1,5 +1,5 @@
 //! The session trajectory store surface (docs/implementation/06
-//! §`session_trajectory`, docs/implementation/08 §Session dedup): the
+//! §Schema, docs/implementation/08 §Session dedup): the
 //! record-then-read round-trip, the primary-key dedup, the chunk-delete
 //! cascade, and the empty-slice no-op.
 

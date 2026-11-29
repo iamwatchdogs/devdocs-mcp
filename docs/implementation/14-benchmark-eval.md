@@ -3,7 +3,7 @@ type: guide
 title: Benchmark and Eval Harness
 description: The golden-set format, the eval harness implementation, the gate metrics with thresholds, run artifacts, and the regression policy that wires the research benchmark protocol into devdocs.
 tags: [devdocs, eval, benchmark, golden-set, gates]
-timestamp: 2026-11-17T10:40:00Z
+timestamp: 2026-11-29T16:32:34Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -105,12 +105,14 @@ Timing note: the harness measures the in-process pipeline plus, in a second pass
 | symbol recall | Fraction of `expect_symbols` present in the symbol rung results for exact-lookup questions | ≥ 0.95 |
 | p95 latency | 95th percentile of CLI subprocess wall time across the suite; the timed call is the live `devdocs search` subprocess (§Harness flow), cold start excluded after one warmup | < 400 ms |
 | cost per query | Model cost of the retrieval path (always $0 locally. Ingest embedding cost counted in Phase 3) | $0 |
-| failure rate | Fraction of questions with a wrong or partial result under the binary grader | baseline for the −49% Phase 2 delta |
+| failure rate | Fraction of questions with a wrong or partial result under the binary grader | the baseline the tracked Phase 1 gate report records (§Gate table) |
 | version correctness | Fraction of questions where a result was served and the top result serves the answer's pinned version — the question's own pin, except `multi_library` where the matched expected ref's version decides. Unanswerable questions leave the denominator | ≥ 0.99 |
 
 The binary grader: partial counts as wrong. The research protocol is explicit (research: benchmark-protocol.md Step 6).
 
 Denominators: hit@5 counts only questions with non-empty `expect_refs`; symbol recall counts pinned symbols; failure rate counts every question. Version correctness counts the questions where a result was served and excludes every unanswerable question: the metric grades served answers, and an unanswerable question pins no answer, so version grading has no referent there. A hallucinated hit on an unanswerable question is a failure-rate signal, not a version signal. The top result grades against the version the answer is pinned to: the question's own pin. A `multi_library` question grades against the version of the expected ref its top hit matches. When no expected ref matches the top hit, the question's own pin decides. The harness grades `ref_match` and `symbol_match`; a suite that carries the `manual` grader makes a run exit 1 until manual grading lands. `ref_match` grades a pin page-qualified (#88): a pin that names a page — `docs://<library>/v<version>/<page>@<path>[#<symbol>]`, the page the chunk's page URL path relative to the source root — requires the hit's page to equal it exactly, so a section title another page shares cannot count as the expected ref; the breadcrumb still matches as a trailing run of the hit's segments, and a pin without a page part matches on the breadcrumb alone. Symbol recall grades from the rung results within the retrieval headroom window (4× the page limit, docs/implementation/08 §Rungs), so a suite pinning more symbols than the window holds cannot reach full recall.
+
+The failure-rate baseline loads from a tracked gate report at run time, not from a hardcoded number: the harness reads the failure rate the report records (the gate-table row, else the metrics line — the parenthetical `(0/48)` counts stay optional), with `eval/reports/2026-11-13-pilot/report.md` as the default and `devdocs eval run --baseline-report <path>` as the override. A report without a parseable rate leaves the gate INCONCLUSIVE.
 
 ## Gate table
 
@@ -125,7 +127,9 @@ The harness prints this table and writes it into `report.md`:
 | Retrieval failures | −49% versus the Phase 1 gate report baseline | 2 |
 | Version correctness | ≥ 0.99 | 1 |
 
-A FAIL blocks the phase transition ([12](12-roadmap-milestones.md)). An INCONCLUSIVE (suite too small for the margin) is also a block. The protocol forbids widening the margin to fit the data (research: benchmark-protocol.md Step 2).
+A FAIL blocks the phase transition ([12](12-roadmap-milestones.md)). An INCONCLUSIVE (suite too small for the margin, or no usable baseline report) is also a block. The protocol forbids widening the margin to fit the data (research: benchmark-protocol.md Step 2).
+
+The Retrieval-failures gate compares the fresh failure rate against the rate the tracked gate report records. When the recorded baseline is above 0.000, the gate PASSes when the relative delta `(fresh − baseline) / baseline` is −49% or better, and the measured cell shows the fresh rate, the baseline, and the delta percentage. While the recorded baseline is 0.000, the relative delta has no headroom, so the gate applies the no-regression rule instead: PASS only when the fresh failure rate is also 0.000 (every question passed), FAIL on any fresh failure — the threshold cell reads `−49% vs the Phase 1 gate baseline (no-regression while the baseline is 0.000)`. The row name stays `Retrieval failures` in every report; the regression check compares rows by name.
 
 ## Run artifacts
 
@@ -147,7 +151,7 @@ The implemented mechanics:
 2. A weekly scheduled workflow (cron) re-runs the suite as a canary: any failure fails `main`, and a gate-regression failure also files an issue. Scheduled runs are canaries, not PR checks.
 3. The fixture database is rebuilt from the committed recorded fixtures (`just eval-corpus`), fully offline, on every gate run.
 4. Real-network re-recording stays manual and labeled: `eval/fixtures/README.md` documents the recording and trim steps.
-5. An exit 2 with a documented triage in the tracked report is an accepted state, never a license to widen a threshold. The Phase 1 report carries the accepted INCONCLUSIVE on the Retrieval-failures row (its baseline measurement is M11 work. The baseline is the failure rate the Phase 1 gate report records).
+5. The accepted Phase 1 INCONCLUSIVE on the Retrieval-failures row is resolved: the gate measures against the failure rate the Phase 1 gate report records (0.000 — every question passed), so the no-regression rule applies while that baseline is 0.000 (§Gate table). An accepted INCONCLUSIVE or FAIL with a documented triage in the tracked report is never a license to widen a threshold. Growing the golden set gives the −49% delta real headroom; that is future work tied to the poisoned-corpus task (§Scaling up).
 
 This reproduces Context7's benchmark loop locally: questions score the index, and bad content fails the gate before it serves (research: architecture.md §L3, context7-internals.md).
 

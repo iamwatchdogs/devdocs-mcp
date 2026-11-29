@@ -12,7 +12,7 @@ expression: render_report(&input)
 | hit@5 | 0.000 (0/1) | ≥ 0.8 | 1 | FAIL |
 | p95 latency | 12.5 ms (subprocess `devdocs search`, after one warmup) | < 400 ms | 1 | PASS |
 | Cost per 1,000 queries | $0.00 | ≤ $0.20 frontier-class | 3 | PASS |
-| Retrieval failures | 1.000 (M4 baseline pending) | −49% vs the M4 baseline | 2 | INCONCLUSIVE |
+| Retrieval failures | 1.000 (1/1) (baseline report unavailable) | −49% vs the Phase 1 gate baseline | 2 | INCONCLUSIVE |
 | Version correctness | 0.000 (0/1) | ≥ 0.99 | 1 | FAIL |
 
 A gate that is not PASS blocks the phase transition (docs/implementation/14 §Gate table).

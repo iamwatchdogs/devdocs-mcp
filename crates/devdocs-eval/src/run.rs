@@ -11,6 +11,7 @@ use devdocs_retrieve::Plan;
 use devdocs_store::Store;
 use sha2::{Digest, Sha256};
 
+use crate::baseline;
 use crate::error::EvalError;
 use crate::gates::{self, Gate};
 use crate::metrics::{self, QuestionScore, SuiteMetrics};
@@ -48,6 +49,12 @@ pub struct RunOptions {
     /// skips the project `devdocs.toml` discovery the inherited cwd would
     /// otherwise trigger.
     pub config: Option<PathBuf>,
+    /// The tracked gate report whose recorded failure rate the
+    /// Retrieval-failures gate compares against
+    /// (docs/implementation/14 §Gate table). When absent, the harness
+    /// reads the Phase 1 report under the eval root:
+    /// `reports/2026-11-13-pilot/report.md`.
+    pub baseline_report: Option<PathBuf>,
 }
 
 /// What a completed run reports.
@@ -76,7 +83,7 @@ pub fn run(options: &RunOptions) -> Result<RunOutcome, EvalError> {
     if let Some(config) = options.config.as_deref() {
         validate_config(config)?;
     }
-    let (golden_dir, runs_root, baseline_path) = resolve_dirs(options)?;
+    let (golden_dir, runs_root, baseline_path, failure_baseline_report) = resolve_dirs(options)?;
     let suite = load_suite(&golden_dir, &options.suite)?;
     refuse_manual_graders(&suite)?;
 
@@ -110,6 +117,7 @@ pub fn run(options: &RunOptions) -> Result<RunOutcome, EvalError> {
         &suite,
         &date,
         &baseline_path,
+        &failure_baseline_report,
         &db_path,
         p95_ms,
         &passes,
@@ -381,6 +389,7 @@ fn score_and_finish(
     suite: &Suite,
     date: &str,
     baseline_path: &Path,
+    failure_baseline_report: &Path,
     db_path: &Path,
     p95_ms: f64,
     passes: &InProcess,
@@ -395,6 +404,7 @@ fn score_and_finish(
         suite,
         date,
         baseline_path,
+        failure_baseline_report,
         &corpus,
         db_path,
         p95_ms,
@@ -418,13 +428,15 @@ fn score_and_write(
     suite: &Suite,
     date: &str,
     baseline_path: &Path,
+    failure_baseline_report: &Path,
     corpus: &[CorpusEntry],
     db_path: &Path,
     p95_ms: f64,
     passes: &InProcess,
 ) -> Result<(SuiteMetrics, Vec<Gate>), EvalError> {
     let metrics = SuiteMetrics::new(&passes.graded);
-    let gate_rows = gates::evaluate(&metrics, Some(p95_ms));
+    let failure_baseline = baseline::load_failure_rate(failure_baseline_report)?;
+    let gate_rows = gates::evaluate(&metrics, Some(p95_ms), failure_baseline.as_ref());
 
     let db_hash = hash_file(db_path)?;
     let bundle = RunData {
@@ -549,13 +561,16 @@ fn write_report(
     report::write_artifact(&run_dir.join("report.md"), &report::render_report(&input))
 }
 
-/// Resolves the golden dir, the runs dir, and the baseline path.
+/// Resolves the golden dir, the runs dir, the Phase 0 baseline record
+/// path, and the failure-rate baseline report path.
 ///
 /// With an explicit `--golden-dir`, its parent is the eval directory and
 /// the default runs and baseline paths derive from it. Otherwise the eval
 /// directory is discovered by walking up from the working directory until
-/// an `eval/golden` pair appears.
-fn resolve_dirs(options: &RunOptions) -> Result<(PathBuf, PathBuf, PathBuf), EvalError> {
+/// an `eval/golden` pair appears. The failure-rate baseline report is the
+/// run's `--baseline-report` when given, else the tracked Phase 1 report
+/// under the eval root (docs/implementation/14 §Gate table).
+fn resolve_dirs(options: &RunOptions) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), EvalError> {
     let eval_root = match options
         .golden_dir
         .as_ref()
@@ -577,10 +592,17 @@ fn resolve_dirs(options: &RunOptions) -> Result<(PathBuf, PathBuf, PathBuf), Eva
         .runs_dir
         .clone()
         .unwrap_or_else(|| eval_root.join("runs"));
+    let failure_baseline_report = options.baseline_report.clone().unwrap_or_else(|| {
+        eval_root
+            .join("reports")
+            .join("2026-11-13-pilot")
+            .join("report.md")
+    });
     Ok((
         golden_dir,
         runs_root,
         eval_root.join("baseline").join("phase0.json"),
+        failure_baseline_report,
     ))
 }
 

@@ -322,6 +322,11 @@ pub enum EvalOp {
         /// when absent.
         #[arg(long, value_name = "PATH")]
         devdocs_bin: Option<PathBuf>,
+        /// The tracked gate report whose recorded failure rate the
+        /// Retrieval-failures gate compares against; the Phase 1 report
+        /// under the eval root when absent.
+        #[arg(long, value_name = "PATH")]
+        baseline_report: Option<PathBuf>,
     },
 }
 
@@ -547,6 +552,7 @@ fn run_eval_command(cli: &Cli, op: &EvalOp) -> Result<(), Error> {
         golden_dir,
         runs_dir,
         devdocs_bin,
+        baseline_report,
     } = op;
     let outcome = crate::commands::run_eval_run(
         suite,
@@ -555,6 +561,7 @@ fn run_eval_command(cli: &Cli, op: &EvalOp) -> Result<(), Error> {
         runs_dir.as_deref(),
         devdocs_bin.as_deref(),
         cli.config.as_deref(),
+        baseline_report.as_deref(),
     )?;
     if cli.json {
         print_line(&serde_json::json!({

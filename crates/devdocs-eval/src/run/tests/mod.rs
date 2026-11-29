@@ -140,6 +140,7 @@ fn a_missing_config_file_is_a_config_input_error() {
         runs_dir: None,
         devdocs_bin: None,
         config: Some(config.clone()),
+        baseline_report: None,
     })
     .unwrap_err();
     assert_eq!(err.exit_code(), 1, "{err}");
@@ -163,6 +164,7 @@ fn a_malformed_config_file_is_a_config_input_error() {
         runs_dir: None,
         devdocs_bin: None,
         config: Some(config.clone()),
+        baseline_report: None,
     })
     .unwrap_err();
     assert_eq!(err.exit_code(), 1, "{err}");
@@ -192,6 +194,7 @@ fn a_run_without_an_eval_ancestor_or_golden_dir_is_input_error() {
         runs_dir: None,
         devdocs_bin: None,
         config: None,
+        baseline_report: None,
     });
     std::env::set_current_dir(previous).unwrap();
     let err = outcome.unwrap_err();

@@ -4,6 +4,7 @@
 //! retrieval pipeline (a stub until M4, docs/implementation/13), scores the
 //! metrics, writes the run artifacts, and prints the gate table.
 
+pub mod baseline;
 pub mod error;
 pub mod gates;
 pub mod metrics;

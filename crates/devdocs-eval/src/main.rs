@@ -52,6 +52,11 @@ enum Command {
         /// stays hermetic against the operator's user config.
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
+        /// The tracked gate report whose recorded failure rate the
+        /// Retrieval-failures gate compares against; the Phase 1 report
+        /// under the eval root when absent.
+        #[arg(long, value_name = "PATH")]
+        baseline_report: Option<PathBuf>,
     },
 }
 
@@ -64,6 +69,7 @@ fn main() -> ExitCode {
         runs_dir,
         devdocs_bin,
         config,
+        baseline_report,
     } = args.command;
     let options = RunOptions {
         suite,
@@ -72,6 +78,7 @@ fn main() -> ExitCode {
         runs_dir,
         devdocs_bin,
         config,
+        baseline_report,
     };
     match run(&options) {
         Ok(outcome) => {

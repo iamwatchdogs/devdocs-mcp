@@ -3,7 +3,7 @@ type: guide
 title: Implementation Plan
 description: The step-by-step build order for devdocs with concrete commands, module sketches, and function signatures, plus the risk register and the do-not-build list.
 tags: [devdocs, implementation, plan, risks]
-timestamp: 2026-11-17T14:00:00Z
+timestamp: 2026-11-29T16:32:34Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -177,7 +177,7 @@ The ticket set splits the milestone: M11a (#16) owns steps 1 and 2, M11b (#19) o
 2. Secret redaction at ingest and at output ([09](09-security-implementation.md)).
 3. Session dedup (`session_trajectory`) and `--session`.
 4. Surface trust metadata (`fetched_at`, extractor identity) in results.
-5. Measure the −49% failure delta versus the failure rate the Phase 1 gate report records. If the delta is smaller, tune segmentation and headers before adding anything new.
+5. Landed. The Retrieval-failures gate row measures the fresh failure rate against the rate the Phase 1 gate report records — the no-regression rule while that baseline is 0.000, the −49% relative delta once it is not. `devdocs eval run --baseline-report` points the gate at another tracked report; a missing or unparseable baseline report reads INCONCLUSIVE ([14](14-benchmark-eval.md) §Gate table).
 
 ## M12 — Embeddings optional (5 days)
 

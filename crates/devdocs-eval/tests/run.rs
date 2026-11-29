@@ -28,6 +28,7 @@ fn run_fixture() -> (
         runs_dir: Some(runs),
         devdocs_bin: Some(common::devdocs_bin()),
         config: None,
+        baseline_report: None,
     })
     .unwrap();
     (dir, db, outcome)
@@ -154,6 +155,55 @@ fn a_run_renders_the_report_and_judges_the_gates() {
     assert!(!outcome.all_gates_pass);
 }
 
+/// The `--baseline-report` path feeds the Retrieval-failures gate: a
+/// tracked report recording 1.000 turns the fixture's 1/3 fresh rate into
+/// a −67% delta (PASS); an absent report leaves the row INCONCLUSIVE —
+/// also a block.
+#[test]
+fn the_baseline_report_option_judges_the_failure_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, suite, runs) = common::fixture(dir.path());
+    let report = dir.path().join("tracked-report.md");
+    // The fixture fails one of three questions (fresh 1/3), so a baseline
+    // of 1.000 puts the run on the relative-delta branch at −67%.
+    std::fs::write(
+        &report,
+        "| Retrieval failures | 1.000 (3/3) | −49% | 2 | PASS |\n",
+    )
+    .unwrap();
+    let outcome = run(&RunOptions {
+        suite: suite.display().to_string(),
+        db: Some(db.clone()),
+        golden_dir: Some(dir.path().join("golden")),
+        runs_dir: Some(runs.clone()),
+        devdocs_bin: Some(common::devdocs_bin()),
+        config: None,
+        baseline_report: Some(report.clone()),
+    })
+    .unwrap();
+    let status = |name: &str, o: &devdocs_eval::run::RunOutcome| {
+        o.gates.iter().find(|g| g.gate == name).unwrap().status
+    };
+    assert_eq!(status("Retrieval failures", &outcome), GateStatus::Pass);
+
+    // The same suite without a readable baseline report: INCONCLUSIVE.
+    let missing = dir.path().join("absent").join("report.md");
+    let outcome = run(&RunOptions {
+        suite: suite.display().to_string(),
+        db: Some(db),
+        golden_dir: Some(dir.path().join("golden")),
+        runs_dir: Some(runs),
+        devdocs_bin: Some(common::devdocs_bin()),
+        config: None,
+        baseline_report: Some(missing),
+    })
+    .unwrap();
+    assert_eq!(
+        status("Retrieval failures", &outcome),
+        GateStatus::Inconclusive
+    );
+}
+
 /// With no operator `--config`, the run dir holds the empty defaults
 /// file every spawned child loaded (the child cannot fall back to
 /// project discovery through its inherited cwd).
@@ -217,6 +267,7 @@ fn a_run_with_a_config_snapshots_it_and_every_child_loads_the_snapshot() {
         runs_dir: Some(runs),
         devdocs_bin: Some(config_recording_bin(dir.path(), &log)),
         config: Some(config.clone()),
+        baseline_report: None,
     })
     .unwrap();
 
@@ -254,6 +305,7 @@ fn an_invalid_suite_is_input_error_exit_one() {
         runs_dir: Some(runs),
         devdocs_bin: Some(common::devdocs_bin()),
         config: None,
+        baseline_report: None,
     });
     let err = outcome.unwrap_err();
     assert_eq!(err.exit_code(), 1);
@@ -277,6 +329,7 @@ fn a_manual_grader_suite_is_refused() {
         runs_dir: Some(runs),
         devdocs_bin: Some(common::devdocs_bin()),
         config: None,
+        baseline_report: None,
     });
     let err = outcome.unwrap_err();
     assert_eq!(err.exit_code(), 1);
@@ -306,6 +359,7 @@ fn a_failing_subprocess_call_fails_the_run() {
         runs_dir: Some(runs),
         devdocs_bin: Some(failing_bin(dir.path())),
         config: None,
+        baseline_report: None,
     });
     let err = outcome.unwrap_err();
     assert_eq!(err.exit_code(), 3, "{err}");
@@ -323,6 +377,7 @@ fn a_second_run_of_one_suite_gets_its_own_directory() {
         runs_dir: Some(dir.path().join("runs")),
         devdocs_bin: Some(common::devdocs_bin()),
         config: None,
+        baseline_report: None,
     };
     let first = run(&options(db.clone())).unwrap();
     let second = run(&options(db)).unwrap();
@@ -351,6 +406,7 @@ fn a_suite_resolves_by_name_from_the_golden_dir() {
         runs_dir: Some(runs),
         devdocs_bin: Some(common::devdocs_bin()),
         config: None,
+        baseline_report: None,
     })
     .unwrap();
     assert_eq!(outcome.metrics.failure_rate.total, 3);
@@ -369,6 +425,7 @@ fn a_direct_suite_path_without_the_jsonl_suffix_keeps_its_stem() {
         runs_dir: Some(runs),
         devdocs_bin: Some(common::devdocs_bin()),
         config: None,
+        baseline_report: None,
     })
     .unwrap();
     // The manifest names the suite after the file stem.
@@ -402,6 +459,7 @@ fn a_baseline_record_reaches_the_manifest_and_the_report() {
         runs_dir: Some(runs),
         devdocs_bin: Some(common::devdocs_bin()),
         config: None,
+        baseline_report: None,
     })
     .unwrap();
     let manifest: serde_json::Value = serde_json::from_str(

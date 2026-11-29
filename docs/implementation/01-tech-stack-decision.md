@@ -1,9 +1,9 @@
 ---
 type: decision record
 title: Tech Stack Decision
-description: The technology decision for devdocs, the score matrix behind it, the rejected alternatives, and the conditions that would reverse it. All versions verified 2026-10-28.
+description: The technology decision for devdocs, the score matrix behind it, the rejected alternatives, and the conditions that would reverse it. All versions verified 2026-10-28 (rmcp re-verified 2026-11-29).
 tags: [devdocs, tech-stack, rust, decision]
-timestamp: 2026-11-28T14:10:00Z
+timestamp: 2026-11-29T15:58:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -20,7 +20,7 @@ The reasoning comes from the research bundle: the corpus and the retrieval quali
 
 ## Chosen stack
 
-All versions verified 2026-10-28 against crates.io, docs.rs, and the release pages.
+All versions verified 2026-10-28 against crates.io, docs.rs, and the release pages (rmcp re-verified 2026-11-29).
 
 | Component | Choice | Version | Reason |
 |---|---|---|---|
@@ -36,7 +36,7 @@ All versions verified 2026-10-28 against crates.io, docs.rs, and the release pag
 | Chunk sizing helper | text-splitter | 0.33.1 | `MarkdownSplitter` keeps code blocks intact. Token-based lengths |
 | Symbols | tree-sitter | 0.25.8 (pinned) | Grammar crates require this line. See the note below |
 | Grammars | rust 0.24.2, go 0.25.0, python 0.25.0, javascript 0.25.0 | — | Verified compatible with binding 0.25 |
-| MCP server | rmcp | 3.8.0 | Official Rust SDK. Used by Block goose and Apollo. OpenAI keeps a fork |
+| MCP server | rmcp | 3.12.0 | Official Rust SDK. Used by Block goose and Apollo. OpenAI keeps a fork |
 | Errors | thiserror (libs), anyhow (bin) | 2.0.21 / 1.0.104 | Standard split |
 | Logging | tracing + tracing-subscriber | 0.1.44 / 0.3.23 | Structured logs on stderr only |
 | Config | toml + serde | toml 0.9 | Config files are TOML |

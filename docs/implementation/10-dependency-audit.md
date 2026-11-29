@@ -3,7 +3,7 @@ type: guide
 title: Dependency Audit
 description: The dependency policy, the audit tool workflow, the Renovate configuration, the new-dependency checklist, and the verified crate-selection table with alternates.
 tags: [devdocs, dependencies, cargo-deny, renovate, supply-chain]
-timestamp: 2026-10-31T00:00:00Z
+timestamp: 2026-11-29T15:58:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -103,7 +103,7 @@ Direct dependencies with the alternates considered. Keep this table current when
 | Extraction fallback | rust-trafilatura 2.2.8 | htmd 0.5.6 | Published F1 scores. Keep htmd as a noted alternate |
 | Chunker | text-splitter 0.33.1 | hand-rolled | Markdown-aware, code-block-atomic, token lengths |
 | Symbols | tree-sitter 0.25.8 + 4 grammars | regex heuristics only | AST-grade symbols. TS deferred (grammar conflict) |
-| MCP | rmcp 3.8.0 | hand-rolled JSON-RPC (more surface to own) | Official SDK, adopters, spec-current |
+| MCP | rmcp 3.12.0 | hand-rolled JSON-RPC (more surface to own) | Official SDK, adopters, spec-current |
 | OpenAPI | oas3 0.22.0 | openapiv3 2.2.0 (no commits since 2025-06) | Activity in 2026 |
 | YAML | serde_yaml_ng 0.10.0 | serde_yaml (archived), serde_yml (archived) | Only maintained fork |
 | Token count | heuristic. tiktoken-rs 0.12.1 optional | HF tokenizers (heavy) | Budget math is approximate by design |

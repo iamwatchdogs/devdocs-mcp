@@ -746,3 +746,93 @@ async fn open_doc_with_an_unparseable_ref_reports_usage() {
     let envelope: Value = serde_json::from_str(mcp_text(&result)).expect("the envelope parses");
     assert_eq!(envelope["error"], json!("USAGE"), "{envelope}");
 }
+
+/// A name-only response does not claim a snippet before a full response.
+#[tokio::test]
+async fn name_then_full_keeps_unseen_session_content() {
+    let gate = Gate::contract().await;
+    let base = CORPUS
+        .iter()
+        .find(|e| is_plain(e) && e.query == "first widget project")
+        .expect("corpus query");
+    let name = CorpusQuery {
+        query: "widget",
+        detail: Some("name"),
+        max_tokens: Some(30),
+        session: Some("name-full"),
+        ..base.clone()
+    };
+    let full = CorpusQuery {
+        detail: Some("full"),
+        ..name.clone()
+    };
+    let first = gate.mcp_call(&name).await;
+    assert_eq!(first.is_error, Some(false));
+    let names: Value = serde_json::from_str(mcp_text(&first)).unwrap();
+    let second = gate.mcp_call(&full).await;
+    assert_eq!(second.is_error, Some(false));
+    let items: Value = serde_json::from_str(mcp_text(&second)).unwrap();
+    assert_eq!(result_refs(&names), result_refs(&items));
+    assert_ne!(items["results"][0]["snippet"].as_str().unwrap(), "");
+}
+
+/// Both interfaces tell callers when a legacy session needs a new ID.
+#[tokio::test]
+async fn legacy_session_errors_on_cli_and_mcp() {
+    let gate = Gate::contract().await;
+    let conn = rusqlite::Connection::open(gate.env.root.join("data").join("docs.db")).unwrap();
+    conn.execute(
+        "INSERT INTO session_legacy(session_id) VALUES ('legacy')",
+        [],
+    )
+    .unwrap();
+    let base = CORPUS.iter().find(|e| is_plain(e)).unwrap();
+    let entry = CorpusQuery {
+        session: Some("legacy"),
+        ..base.clone()
+    };
+    let mcp = gate.mcp_call(&entry).await;
+    assert_eq!(mcp.is_error, Some(true));
+    assert!(mcp_text(&mcp).contains("use a new session ID"));
+    let args = gate.cli_args(&entry);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, _, stderr) = gate.cli(&refs);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("use a new session ID"));
+}
+
+/// Summary sends snippets and must claim their content in the session.
+#[tokio::test]
+async fn summary_then_full_does_not_repeat_session_content() {
+    let gate = Gate::contract().await;
+    let base = CORPUS
+        .iter()
+        .find(|e| is_plain(e) && e.query == "first widget project")
+        .expect("corpus query");
+    let summary = CorpusQuery {
+        query: "widget",
+        detail: Some("summary"),
+        max_tokens: Some(30),
+        session: Some("summary-full"),
+        ..base.clone()
+    };
+    let full = CorpusQuery {
+        detail: Some("full"),
+        ..summary.clone()
+    };
+    let first = gate.mcp_call(&summary).await;
+    assert_eq!(first.is_error, Some(false));
+    let summary_result: Value = serde_json::from_str(mcp_text(&first)).unwrap();
+    assert_ne!(
+        summary_result["results"][0]["snippet"].as_str().unwrap(),
+        ""
+    );
+    let second = gate.mcp_call(&full).await;
+    assert_eq!(second.is_error, Some(false));
+    let full_result: Value = serde_json::from_str(mcp_text(&second)).unwrap();
+    assert_ne!(result_refs(&summary_result), result_refs(&full_result));
+    assert_ne!(
+        summary_result["results"][0]["snippet"],
+        full_result["results"][0]["snippet"]
+    );
+}

@@ -21,21 +21,20 @@ impl Store {
         &self,
         session_id: &str,
         served_at: &str,
+        candidates: &[[u8; 32]],
         select: impl FnOnce(HashSet<[u8; 32]>, bool) -> (T, Vec<(i64, Vec<[u8; 32]>)>),
     ) -> Result<T, StoreError> {
         let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let hashes = {
-            let mut stmt =
-                tx.prepare("SELECT content_hash FROM session_hashes WHERE session_id = ?1")?;
-            let rows = stmt.query_map([session_id], |row| row.get::<_, Vec<u8>>(0))?;
+            let mut stmt = tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM session_hashes WHERE session_id = ?1 AND content_hash = ?2)")?;
             let mut hashes = HashSet::new();
-            for row in rows {
-                let bytes = row?;
-                let hash: [u8; 32] = bytes
-                    .try_into()
-                    .map_err(|_| StoreError::Sql(rusqlite::Error::InvalidQuery))?;
-                hashes.insert(hash);
+            for hash in candidates {
+                let found: bool =
+                    stmt.query_row(params![session_id, &hash[..]], |row| row.get(0))?;
+                if found {
+                    hashes.insert(*hash);
+                }
             }
             hashes
         };
@@ -53,6 +52,20 @@ impl Store {
         }
         tx.commit()?;
         Ok(result)
+    }
+
+    /// Returns whether a migrated session requires a new identifier.
+    ///
+    /// # Errors
+    /// Returns a store error when the query fails.
+    pub fn is_legacy_session(&self, session_id: &str) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_legacy WHERE session_id = ?1)",
+            [session_id],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Sql)
     }
 
     /// The chunk ids one session has already been served, ordered by

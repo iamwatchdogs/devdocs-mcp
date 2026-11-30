@@ -124,9 +124,9 @@ The unified shape for CLI JSON and MCP structured output (research: retrieval-de
 
 With `--session <id>` (and the `session` parameter on MCP `search_docs`), the search core excludes previously served content using the session's chunk-body and rendered-snippet hashes (docs/implementation/06 §Schema). Identical content from different chunks and identical non-empty snippets are served once per session. The first eligible match retains fused order.
 
-The cursor cuts the fused order before served content is removed. The budget pack operates only on eligible candidates, so `truncated` and `next_cursor` describe content that can still be served. If all candidates were served, search returns a successful empty envelope with no cursor. Session searches consider all matching candidates so a full retrieval head cannot hide unseen results. This can use more memory on large indexes.
+The cursor cuts the fused order before served content is removed. The budget pack operates only on eligible candidates, so `truncated` and `next_cursor` describe content that can still be served. If all candidates were served, search returns a successful empty envelope with no cursor. Session searches use a fixed candidate budget across the retrieval rungs. If a rung reaches its share of the budget, the search fails with a request to narrow the query; it does not return a partial ranking or record any results. Session history checks are limited to these candidate hashes.
 
-Sessions with history from before migration `0007` return an empty envelope because their earlier rendered snippets cannot be reconstructed. Use a new session ID for new searches.
+Sessions with history from before migration `0007` return a usage error because their earlier rendered snippets cannot be reconstructed. The error asks for a new session ID.
 
 The core selects and records results inside one SQLite immediate transaction, so simultaneous CLI or MCP searches cannot serve the same content in one session. Both interfaces use the same core. Only packed results are recorded. A sessionless search reads and writes no trajectory state. `open`, `verify`, and `symbol` do not use sessions. Session history has no TTL or eviction in v1; session IDs never reach logs.
 
@@ -218,7 +218,7 @@ Stop after 3 searches per question. verify_doc confirms a citation before you re
 
 Settled semantics:
 
-The `detail` parameter trims each item in the MCP layer. The retrieve core stays unchanged. Omitted or `full` serves the exact CLI envelope, so byte-identity applies. `summary` drops the `examples` field per item; `code_caution` stays (absent from the JSON when false, §Result envelope). `name` keeps only `ref`, `title`, `served_version`, `version_status`, `fetched_at`, `adapter`, and `extractor` per item. The envelope-level fields stay in all variants.
+The `detail` parameter trims each item in the MCP layer. The retrieve core stays unchanged. Omitted or `full` serves the exact CLI envelope, so byte-identity applies. `summary` drops the `examples` field per item; `code_caution` stays (absent from the JSON when false, §Result envelope). `name` keeps only `ref`, `title`, `served_version`, `version_status`, `fetched_at`, `adapter`, and `extractor` per item. It does not read or record session history because it sends no snippet. `summary` and `full` both send snippets and use the session normally. The envelope-level fields stay in all variants.
 
 Recoverable failures — a miss, a bad ref, a hash mismatch, a store error — return a tool result with `isError = true`. The text content is the exact CLI error envelope JSON, the single line the CLI prints on stderr. An unknown tool stays a JSON-RPC protocol error: the rmcp router answers `INVALID_PARAMS` before any handler runs. Malformed arguments return a tool-level error whose text is the error envelope JSON: the code is `USAGE`, the hint names the tool schema in `tools/list`, and the detail carries the rmcp deserialization message.
 

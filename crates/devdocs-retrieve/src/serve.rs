@@ -138,6 +138,11 @@ pub fn search_with_context(
     })
 }
 
+// A session search either evaluates every candidate or reports that the
+// query is too broad; partial fusion would produce an incorrect rank order.
+const SESSION_CANDIDATE_BUDGET: u32 = 1024;
+const SESSION_SOURCE_LIMIT: usize = 128;
+
 /// The search pipeline through fusion, cursor resume, and the budget pack,
 /// returning the packed hits instead of the envelope — callers that grade
 /// raw hits (the eval harness) skip the envelope mapping.
@@ -152,17 +157,24 @@ pub fn search_packed(
 ) -> Result<PackedSearch, RetrieveError> {
     let resolved = resolve(query, ctx);
 
-    // Session searches must reach past all previously served candidates.
-    // Other searches use the normal 4× headroom (docs/08 §Rungs).
-    // The version pick hoists ahead
-    // of the rungs so the symbol rung pins to the served version exactly
-    // like the FTS rungs do.
+    if let Some(session) = plan.session.as_deref()
+        && store.is_legacy_session(session)?
+    {
+        return Err(UsageError::LegacySession.into());
+    }
+    let served = version_pick(store, &resolved)?;
     let headroom = if plan.session.is_some() {
-        u32::MAX
+        let source_count = served
+            .as_ref()
+            .map_or(1, |pinned| pinned.source_ids.len().max(1));
+        if source_count > SESSION_SOURCE_LIMIT {
+            return Err(UsageError::SessionSearchTooBroad.into());
+        }
+        let rung_count = u32::try_from(source_count + 2).unwrap_or(u32::MAX);
+        SESSION_CANDIDATE_BUDGET / rung_count
     } else {
         plan.limit.saturating_mul(4).max(1)
     };
-    let served = version_pick(store, &resolved)?;
     let mut rung_hits: Vec<Vec<Hit>> = match &served {
         Some(pinned) => symbol_rungs(store, &query.text, &pinned.source_ids, headroom, 0)?.0,
         None => vec![symbol_rung(
@@ -183,6 +195,14 @@ pub fn search_packed(
         &mut rung_hits,
         served.as_ref(),
     )?;
+
+    if plan.session.is_some()
+        && rung_hits
+            .iter()
+            .any(|rung| rung.len() >= usize::try_from(headroom).unwrap_or(usize::MAX))
+    {
+        return Err(UsageError::SessionSearchTooBroad.into());
+    }
 
     // Fuse the rungs and pack under the count cap and the token budget.
     let fused = fuse(plan.rrf_k, &rung_hits);
@@ -224,45 +244,52 @@ fn session_partition_and_pack(
     let Some(session) = plan.session.as_deref() else {
         return Ok(pack(fused, limit, plan.max_tokens));
     };
-    Ok(
-        store.with_session(session, &now_rfc3339(), |mut seen, legacy| {
-            if legacy {
-                return (pack(Vec::new(), limit, plan.max_tokens), Vec::new());
-            }
-            let unseen = fused
-                .into_iter()
-                .filter(|(hit, _)| {
-                    let snippet = crate::item::served_snippet(hit);
-                    let snippet_hash =
-                        (!snippet.is_empty()).then(|| devdocs_store::content_hash(&snippet));
-                    if seen.contains(&hit.content_hash)
-                        || snippet_hash.is_some_and(|hash| seen.contains(&hash))
-                    {
-                        return false;
-                    }
-                    seen.insert(hit.content_hash);
-                    if let Some(hash) = snippet_hash {
-                        seen.insert(hash);
-                    }
-                    true
-                })
-                .collect();
-            let packed = pack(unseen, limit, plan.max_tokens);
-            let selected = packed
-                .items
-                .iter()
-                .map(|(hit, _)| {
-                    let mut hashes = vec![hit.content_hash];
-                    let snippet = crate::item::served_snippet(hit);
-                    if !snippet.is_empty() {
-                        hashes.push(devdocs_store::content_hash(&snippet));
-                    }
-                    (hit.chunk_id, hashes)
-                })
-                .collect();
-            (packed, selected)
-        })?,
-    )
+    let candidates: Vec<[u8; 32]> = fused
+        .iter()
+        .flat_map(|(hit, _)| {
+            let snippet = crate::item::served_snippet(hit);
+            let snippet_hash = (!snippet.is_empty()).then(|| devdocs_store::content_hash(&snippet));
+            std::iter::once(hit.content_hash).chain(snippet_hash)
+        })
+        .collect();
+    let packed = store.with_session(session, &now_rfc3339(), &candidates, |mut seen, legacy| {
+        if legacy {
+            return (Err(UsageError::LegacySession), Vec::new());
+        }
+        let unseen = fused
+            .into_iter()
+            .filter(|(hit, _)| {
+                let snippet = crate::item::served_snippet(hit);
+                let snippet_hash =
+                    (!snippet.is_empty()).then(|| devdocs_store::content_hash(&snippet));
+                if seen.contains(&hit.content_hash)
+                    || snippet_hash.is_some_and(|hash| seen.contains(&hash))
+                {
+                    return false;
+                }
+                seen.insert(hit.content_hash);
+                if let Some(hash) = snippet_hash {
+                    seen.insert(hash);
+                }
+                true
+            })
+            .collect();
+        let packed = pack(unseen, limit, plan.max_tokens);
+        let selected = packed
+            .items
+            .iter()
+            .map(|(hit, _)| {
+                let mut hashes = vec![hit.content_hash];
+                let snippet = crate::item::served_snippet(hit);
+                if !snippet.is_empty() {
+                    hashes.push(devdocs_store::content_hash(&snippet));
+                }
+                (hit.chunk_id, hashes)
+            })
+            .collect();
+        (Ok(packed), selected)
+    })?;
+    packed.map_err(Into::into)
 }
 
 /// The exact symbol lookup (docs/08 §CLI contract: `devdocs symbol

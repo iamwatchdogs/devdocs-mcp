@@ -417,17 +417,14 @@ fn a_legacy_session_requires_a_new_session_id() {
     let conn = Connection::open(dir.path().join("docs.db")).unwrap();
     conn.execute("INSERT INTO session_legacy(session_id) VALUES ('old')", [])
         .unwrap();
-    assert_eq!(
-        run(
-            &store,
-            dir.path(),
-            "routing",
-            &session_plan(8, Some("old"), None)
-        )
-        .results
-        .len(),
-        0
-    );
+    let error = search(
+        &store,
+        &Query::new("routing", None, None),
+        dir.path(),
+        &session_plan(8, Some("old"), None),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("use a new session ID"));
     assert_eq!(
         run(
             &store,
@@ -438,6 +435,27 @@ fn a_legacy_session_requires_a_new_session_id() {
         .results
         .len(),
         2
+    );
+}
+
+/// Broad session searches fail explicitly without recording partial results.
+#[test]
+fn a_broad_session_query_returns_an_actionable_error() {
+    let (dir, store, _) = routing_store(350);
+    let error = search(
+        &store,
+        &Query::new("routing", None, None),
+        dir.path(),
+        &session_plan(1, Some("broad"), None),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("narrow the query"));
+    assert_eq!(store.served_chunk_ids("broad").unwrap().len(), 0);
+    assert_eq!(
+        run(&store, dir.path(), "routing", &session_plan(1, None, None))
+            .results
+            .len(),
+        1
     );
 }
 

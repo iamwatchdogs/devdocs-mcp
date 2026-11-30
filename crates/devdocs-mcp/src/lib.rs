@@ -215,7 +215,11 @@ impl DevdocsServer {
             // both edges (docs/implementation/08 §Session dedup). No
             // new await point: the value moves into the blocking task
             // with the plan.
-            session: params.0.session.clone(),
+            session: if params.0.detail == Some(Detail::Name) {
+                None
+            } else {
+                params.0.session.clone()
+            },
         };
         let query = devdocs_retrieve::Query::new(
             &params.0.query,

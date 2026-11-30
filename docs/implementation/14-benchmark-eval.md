@@ -3,7 +3,7 @@ type: guide
 title: Benchmark and Eval Harness
 description: The golden-set format, the eval harness implementation, the gate metrics with thresholds, run artifacts, and the regression policy that wires the research benchmark protocol into devdocs.
 tags: [devdocs, eval, benchmark, golden-set, gates]
-timestamp: 2026-11-29T17:05:00Z
+timestamp: 2026-11-30T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -129,7 +129,7 @@ The harness prints this table and writes it into `report.md`:
 
 A FAIL blocks the phase transition ([12](12-roadmap-milestones.md)). An INCONCLUSIVE (suite too small for the margin, or no usable baseline report) is also a block. The protocol forbids widening the margin to fit the data (research: benchmark-protocol.md Step 2).
 
-The Retrieval-failures gate compares the fresh failure rate against the rate the tracked gate report records. When the recorded baseline is above 0.000, the gate PASSes when the relative delta `(fresh − baseline) / baseline` is −49% or better, and the measured cell shows the fresh rate, the baseline, and the delta percentage. While the recorded baseline is 0.000, the relative delta has no headroom, so the gate applies the no-regression rule instead: PASS only when the fresh failure rate is also 0.000 (every question passed), FAIL on any fresh failure — the threshold cell reads `−49% vs the Phase 1 gate baseline (no-regression while the baseline is 0.000)`. The row name stays `Retrieval failures` in every report; the regression check compares rows by name.
+The Retrieval-failures gate compares the fresh failure rate against the rate the tracked gate report records. When the recorded baseline is above 0.000, the gate PASSes when the relative delta `(fresh − baseline) / baseline` is −49% or better, and the measured cell shows the fresh rate, the baseline, and the delta percentage. When the recorded baseline is 0.000, the relative delta is undefined. The gate is INCONCLUSIVE if the fresh failure rate is also 0.000 and FAIL if any fresh question fails; neither case establishes the required improvement. The row name stays `Retrieval failures` in every report; the regression check compares rows by name.
 
 ## Run artifacts
 
@@ -147,11 +147,11 @@ Committed gate reports live under the tracked path `eval/reports/<date>-<suite>/
 
 The implemented mechanics:
 
-1. The eval gate job runs the full default suite in PR CI against the fixture-rebuilt database (`just eval-corpus` first, `just eval-ci` second — `eval-ci` runs `just eval`, tolerates an exit 2 a triage explains, and fails only when a gate row that was PASS in the tracked report regresses), fully offline, and is a required check. A regression blocks merges to `main`, and therefore blocks any release PR, same as a failing test. Three limits apply: the block passes through the `gate` aggregate job, so it blocks as required only when branch protection requires `gate` — a repository settings step, not code; a PR whose changed files match none of the paths the workflow lists skips the whole workflow, so it gets no eval check on that PR — the weekly canary covers those changes; and fork pull requests skip the job entirely, so a fork checkout never executes on a self-hosted runner once `EVAL_RUNS_ON` opts one in.
+1. The eval gate job runs the full default suite in PR CI against the fixture-rebuilt database (`just eval-corpus` first, `just eval-ci` second — `eval-ci` runs `just eval`, tolerates an exit 2 a triage explains, and fails when a previously PASS row stops passing or an INCONCLUSIVE row becomes FAIL), fully offline, and is a required check. A regression blocks merges to `main`, and therefore blocks any release PR, same as a failing test. Three limits apply: the block passes through the `gate` aggregate job, so it blocks as required only when branch protection requires `gate` — a repository settings step, not code; a PR whose changed files match none of the paths the workflow lists skips the whole workflow, so it gets no eval check on that PR — the weekly canary covers those changes; and fork pull requests skip the job entirely, so a fork checkout never executes on a self-hosted runner once `EVAL_RUNS_ON` opts one in.
 2. A weekly scheduled workflow (cron) re-runs the suite as a canary: any failure fails `main`, and a gate-regression failure also files an issue. Scheduled runs are canaries, not PR checks.
 3. The fixture database is rebuilt from the committed recorded fixtures (`just eval-corpus`), fully offline, on every gate run.
 4. Real-network re-recording stays manual and labeled: `eval/fixtures/README.md` documents the recording and trim steps.
-5. The accepted Phase 1 INCONCLUSIVE on the Retrieval-failures row is resolved: the gate measures against the failure rate the Phase 1 gate report records (0.000 — every question passed), so the no-regression rule applies while that baseline is 0.000 (§Gate table). An accepted INCONCLUSIVE or FAIL with a documented triage in the tracked report is never a license to widen a threshold. Growing the golden set gives the −49% delta real headroom; that is future work tied to the poisoned-corpus task (§Scaling up). The current no-regression reference is the tracked Phase 2 report, `eval/reports/2026-11-29-pilot/report.md`.
+5. The Retrieval-failures row remains INCONCLUSIVE when both the Phase 1 baseline and fresh failure rates are 0.000 (§Gate table): a relative improvement cannot be calculated from zero. An accepted INCONCLUSIVE or FAIL with a documented triage in the tracked report is never a license to widen a threshold. A new, comparable baseline with a nonzero failure rate is needed to measure a relative improvement; expanding the suite alone does not change the recorded Phase 1 baseline (§Scaling up). The current no-regression reference is the tracked Phase 2 report, `eval/reports/2026-11-29-pilot/report.md`.
 
 This reproduces Context7's benchmark loop locally: questions score the index, and bad content fails the gate before it serves (research: architecture.md §L3, context7-internals.md).
 

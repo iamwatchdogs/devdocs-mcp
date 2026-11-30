@@ -126,9 +126,8 @@ const FAILURE_DELTA: f64 = -0.49;
 /// - baseline > 0: PASS iff the relative delta `(fresh − baseline) /
 ///   baseline` is at most −49%; the measured cell shows the fresh rate,
 ///   the baseline, and the delta percentage.
-/// - baseline 0.000: PASS iff the fresh rate is also 0.000 (every question
-///   passed); any fresh failure FAILs — the degenerate no-regression rule
-///   while the baseline is 0.000.
+/// - baseline 0.000: INCONCLUSIVE when the fresh rate is also 0.000,
+///   because the relative delta is undefined; any fresh failure FAILs.
 /// - no usable baseline report: INCONCLUSIVE, also a block.
 ///
 /// An empty fresh denominator is INCONCLUSIVE under every branch: the
@@ -149,9 +148,12 @@ fn failure_gate(fresh: Fraction, baseline: Option<&BaselineFailureRate>) -> Gate
         ("no denominator".to_owned(), GateStatus::Inconclusive)
     } else if baseline.rate == 0.0 {
         (
-            fresh.display(),
+            format!(
+                "{} fresh vs 0.000 baseline (delta undefined)",
+                fresh.display()
+            ),
             if fresh.hits == 0 {
-                GateStatus::Pass
+                GateStatus::Inconclusive
             } else {
                 GateStatus::Fail
             },
@@ -185,11 +187,10 @@ fn failure_gate(fresh: Fraction, baseline: Option<&BaselineFailureRate>) -> Gate
     }
 }
 
-/// The Retrieval-failures threshold label; the no-regression branch names
-/// the degenerate rule explicitly while the baseline is 0.000.
+/// The Retrieval-failures threshold label identifies an undefined delta.
 fn failure_threshold(baseline: f64) -> &'static str {
     if baseline == 0.0 {
-        "−49% vs the Phase 1 gate baseline (no-regression while the baseline is 0.000)"
+        "−49% vs the Phase 1 gate baseline (delta undefined when baseline is 0.000)"
     } else {
         "−49% vs the Phase 1 gate baseline"
     }
@@ -325,18 +326,22 @@ mod tests {
         assert_eq!(position, 4, "{gates:?}");
     }
 
-    /// Baseline 0.000 and a clean fresh run: the degenerate no-regression
-    /// rule PASSes.
+    /// A zero baseline cannot establish a relative improvement.
     #[test]
-    fn a_zero_baseline_passes_a_clean_fresh_run() {
+    fn a_zero_baseline_leaves_a_clean_fresh_run_inconclusive() {
         let m = metrics((1, 1), (1, 1), (0, 48), (1, 1));
         let baseline = BaselineFailureRate { rate: 0.0 };
         let gate = gate(&m, baseline);
-        assert_eq!(gate.status, GateStatus::Pass);
+        assert_eq!(gate.status, GateStatus::Inconclusive);
+        assert_eq!(
+            gate.measured,
+            "0.000 (0/48) fresh vs 0.000 baseline (delta undefined)"
+        );
         assert_eq!(
             gate.threshold,
-            "−49% vs the Phase 1 gate baseline (no-regression while the baseline is 0.000)"
+            "−49% vs the Phase 1 gate baseline (delta undefined when baseline is 0.000)"
         );
+        assert!(!all_pass(&evaluate(&m, Some(50.0), Some(&baseline))));
     }
 
     /// Baseline 0.000 and any fresh failure: FAIL. The protocol forbids

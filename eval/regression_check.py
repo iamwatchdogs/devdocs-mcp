@@ -4,11 +4,9 @@ Driven by `just eval-ci` (docs/implementation/14 §Regression gate). Every
 gate row that is PASS in the committed tracked report must still be PASS in
 the fresh run report — passed explicitly (eval-ci hands over the run dir
 its `just eval` call reported) or, by fallback, the newest one under
-eval/runs/. The tracked Phase 2 report (2026-11-29-pilot) carries all six
-rows PASS: its Retrieval-failures row passes under the no-regression rule
-(the Phase 1 gate baseline it measures against is 0.000), so any fresh
-gate failure — a quality regression or a latency overshoot — fails the
-check.
+eval/runs/. The tracked Phase 2 report (2026-11-29-pilot) carries an
+INCONCLUSIVE Retrieval-failures row because its baseline is zero. A fresh
+FAIL for that row is also a regression.
 
 Usage:
     python3 eval/regression_check.py [--fresh <fresh-report.md>] [baseline-report.md]
@@ -92,7 +90,7 @@ def find_regressions(baseline, fresh):
             regressions.append(name)
             continue
         f_measured, f_threshold, f_status = row
-        if status == "PASS" and f_status != "PASS":
+        if (status == "PASS" and f_status != "PASS") or (status == "INCONCLUSIVE" and f_status == "FAIL"):
             print(f"REGRESSION {name}: baseline {status} {measured} (threshold {threshold}),"
                   f" fresh {f_status} {f_measured}")
             regressions.append(name)

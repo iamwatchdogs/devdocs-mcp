@@ -1,19 +1,24 @@
 # Phase 2 gate report — pilot — 2026-11-29
 
+Correction (2026-11-30): the original run reported PASS for Retrieval
+failures under a no-regression rule. That rule does not establish the
+required relative improvement from a zero baseline. The gate row below
+is re-evaluated as INCONCLUSIVE; the recorded measurements are unchanged.
+
 Reproducibility header (the tracked record of the M11b measurement run. The
 run artifacts in `eval/runs/` are gitignored scratch, this file is the
 permanent copy):
 
 - Run date: 2026-11-29 (`eval/runs/2026-11-29-pilot`, produced by
-  `just eval-corpus && just eval`; the run exited 0 — every gate PASSes
-  under the no-regression rule).
+  `just eval-corpus && just eval`; the original run exited 0 under the
+  superseded no-regression rule).
 - Harness version: `devdocs-eval 0.1.0` (`manifest.json` field `tool`).
 - Repo git SHA at run time: `78cce59` (branch `m11b-session-trust`; the
   commit that computes the Retrieval-failures row against the tracked
   baseline report).
 - Failure-rate baseline: the Phase 1 gate report
   (`eval/reports/2026-11-13-pilot/report.md`) records 0.000 — 48/48
-  questions passed — so the gate applies the no-regression rule
+  questions passed — so the relative delta is undefined
   (docs/implementation/14 §Gate table).
 - Suite hash: `8c379f480823200df2c9c55a69a3a9e133a9e32a6448d012b159ddf45e5594c3`
   (identical to the Phase 1 re-pinned hash: the golden set did not move).
@@ -45,7 +50,7 @@ carry their deltas against the numbers this page records.
 | hit@5 | 1.000 (39/39) | ≥ 0.8 | 1 | PASS |
 | p95 latency | 29.0 ms (subprocess `devdocs search`, after one warmup) | < 400 ms | 1 | PASS |
 | Cost per 1,000 queries | $0.00 | ≤ $0.20 frontier-class | 3 | PASS |
-| Retrieval failures | 0.000 (0/48) | −49% vs the Phase 1 gate baseline (no-regression while the baseline is 0.000) | 2 | PASS |
+| Retrieval failures | 0.000 (0/48) fresh vs 0.000 baseline (delta undefined) | −49% vs the Phase 1 gate baseline (delta undefined when baseline is 0.000) | 2 | INCONCLUSIVE |
 | Version correctness | 1.000 (44/44) | ≥ 0.99 | 1 | PASS |
 
 A gate that is not PASS blocks the phase transition (docs/implementation/14 §Gate table).
@@ -97,12 +102,12 @@ Re-run the probe quarterly and on the reversal conditions (docs/implementation/1
 ## Triage
 
 The Retrieval-failures row computes against the failure rate the Phase 1
-gate report records (0.000): the no-regression rule PASSes a fresh run
-that fails no question, and any fresh failure FAILs the row
-(docs/implementation/14 §Gate table). This run failed no question, so the
-row reads PASS and `just eval` exits 0 — the accepted Phase 1 INCONCLUSIVE
-is resolved. The −49% relative delta gains real headroom only with a
-larger golden set; that is future work tied to the poisoned-corpus task
-(docs/implementation/14 §Scaling up). No threshold moved — the protocol
+gate report records (0.000). This run failed no question, but the relative
+delta is undefined, so the corrected row is INCONCLUSIVE and blocks the
+phase transition (docs/implementation/14 §Gate table). The original run
+exited 0 under the superseded rule; a new run with these measurements
+exits 2. A new comparable baseline with a nonzero failure rate is needed to
+measure a relative improvement; expanding the suite alone does not change
+the recorded Phase 1 baseline (docs/implementation/14 §Scaling up). No threshold moved — the protocol
 forbids widening a margin to fit the data. The p95 row is threshold-judged;
 the specific number is host noise.

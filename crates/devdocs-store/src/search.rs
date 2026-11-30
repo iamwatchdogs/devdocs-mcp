@@ -43,8 +43,25 @@ const UNSERVED_QUARANTINE_CLAUSE: &str = "AND c.quarantined = 0";
 /// (docs/implementation/07 §Injection filter).
 const QUARANTINED_ONLY_CLAUSE: &str = "AND c.quarantined = 1";
 
+/// Scope of a paged full-text search.
+#[derive(Debug, Clone, Copy)]
+pub enum FtsScope<'a> {
+    /// Search all sources.
+    All,
+    /// Search one library.
+    Library(&'a str),
+    /// Search one source.
+    Source(i64),
+    /// Search one version.
+    Version(&'a str),
+    /// Search one library and version.
+    LibraryVersion(&'a str, &'a str),
+    /// Search the specified sources.
+    Sources(&'a [i64]),
+}
+
 /// One search or lookup result.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
     /// The chunk row (`chunks.chunk_id`).
     pub chunk_id: i64,
@@ -459,6 +476,27 @@ impl Store {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Hit>, StoreError> {
+        let mut hits = Vec::new();
+        self.visit_symbols(symbol, mode, scope, limit, offset, |hit, _| {
+            hits.push(hit);
+            Ok(())
+        })?;
+        Ok(hits)
+    }
+
+    /// Streams symbol matches in stable rank order.
+    ///
+    /// # Errors
+    /// Returns a store error if the query or visitor fails.
+    pub fn visit_symbols(
+        &self,
+        symbol: &str,
+        mode: SymbolMatch,
+        scope: SymbolScope,
+        limit: u32,
+        offset: u32,
+        mut visit: impl FnMut(Hit, u32) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         // `?1` is always the raw identifier (equality and match quality),
         // `?2` the limit; the escaped match pattern sits at `?3` in the
         // prefix modes, the scope value takes the next index when the
@@ -500,8 +538,12 @@ impl Store {
         }
         bind.push(rusqlite::types::Value::from(i64::from(offset)));
         let rows = stmt.query_map(rusqlite::params_from_iter(bind), plain_hit)?;
-        rows.collect::<Result<Vec<Hit>, _>>()
-            .map_err(StoreError::Sql)
+        let mut rank = offset;
+        for row in rows {
+            rank = rank.saturating_add(1);
+            visit(row?, rank)?;
+        }
+        Ok(())
     }
 }
 
@@ -605,6 +647,62 @@ const LIBRARY_SQL: &str = "SELECT DISTINCT s.version FROM sources s \
      ORDER BY s.version DESC";
 
 impl Store {
+    /// Streams full-text matches in deterministic rank order.
+    ///
+    /// # Errors
+    /// Returns a store error if the query fails.
+    pub fn visit_fts(
+        &self,
+        match_expr: &str,
+        scope: FtsScope<'_>,
+        mut visit: impl FnMut(Hit, u32) -> Result<(), StoreError>,
+    ) -> Result<bool, StoreError> {
+        let mut bind = vec![
+            rusqlite::types::Value::from(match_expr.to_owned()),
+            rusqlite::types::Value::from(i64::from(u32::MAX)),
+        ];
+        let clause = match scope {
+            FtsScope::All => FTS_MATCH_CLAUSE.to_owned(),
+            FtsScope::Library(library) => {
+                bind.push(rusqlite::types::Value::from(library.to_owned()));
+                format!("{FTS_MATCH_CLAUSE}{FTS_LIBRARY_PREDICATE}")
+            }
+            FtsScope::Source(source) => {
+                bind.push(rusqlite::types::Value::from(source));
+                format!("{FTS_MATCH_CLAUSE}{FTS_SOURCE_PREDICATE}")
+            }
+            FtsScope::Version(version) => {
+                bind.push(rusqlite::types::Value::from(version.to_owned()));
+                format!("{FTS_MATCH_CLAUSE}{FTS_VERSION_PREDICATE}")
+            }
+            FtsScope::LibraryVersion(library, version) => {
+                bind.push(rusqlite::types::Value::from(library.to_owned()));
+                bind.push(rusqlite::types::Value::from(version.to_owned()));
+                format!("{FTS_MATCH_CLAUSE} AND s.library = ?3 COLLATE NOCASE AND s.version = ?4")
+            }
+            FtsScope::Sources(sources) => {
+                if sources.is_empty() {
+                    return Ok(false);
+                }
+                bind.extend(sources.iter().copied().map(rusqlite::types::Value::from));
+                fts_source_set_clause(sources.len())
+            }
+        };
+        let sql = fts_sql(&clause).replace(
+            "ORDER BY bm25(chunks_fts, 5.0, 1.0)",
+            "ORDER BY bm25(chunks_fts, 5.0, 1.0), c.chunk_id",
+        );
+        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind), fts_hit)?;
+        let mut rank = 0_u32;
+        for row in rows {
+            rank = rank.saturating_add(1);
+            visit(row?, rank)?;
+        }
+        Ok(rank != 0)
+    }
+
     /// Full-text search over active sources with the documented bm25
     /// weights. A source whose license state cannot serve content — a
     /// terminal refusal or the under-review state — drops out at

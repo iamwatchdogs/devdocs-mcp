@@ -7,6 +7,14 @@ use devdocs_model::LicenseStatus;
 /// Everything that can fail inside the store.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// A session search exceeded its temporary storage allowance.
+    #[error("session search exceeded temporary storage; narrow the query")]
+    SearchSpillFull,
+
+    /// The database kept changing during a session search.
+    #[error("database changed during search; retry the query")]
+    SnapshotChanged,
+
     /// A SQLite call failed.
     #[error("sqlite call failed: {0}")]
     Sql(#[from] rusqlite::Error),

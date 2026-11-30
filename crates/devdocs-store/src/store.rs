@@ -71,6 +71,44 @@ impl Store {
         })
     }
 
+    /// Opens a stable read snapshot for a paged search.
+    ///
+    /// # Errors
+    /// Returns a store error when the connection or transaction fails.
+    pub fn search_snapshot(&self, session_id: &str) -> Result<(Self, (i64, i64)), StoreError> {
+        let path: String = self
+            .conn
+            .lock()
+            .map_err(|_| StoreError::LockPoisoned)?
+            .query_row(
+                "SELECT file FROM pragma_database_list WHERE name = 'main'",
+                [],
+                |row| row.get(0),
+            )?;
+        let conn = rusqlite::Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "temp_store", "FILE")?;
+        conn.execute_batch("BEGIN")?;
+        let revision: i64 =
+            conn.query_row("SELECT revision FROM search_revision", [], |row| row.get(0))?;
+        let session_count: i64 = conn.query_row(
+            "SELECT count(*) FROM session_hashes WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        let marker = (revision, session_count);
+        Ok((
+            Self {
+                conn: Mutex::new(conn),
+            },
+            marker,
+        ))
+    }
+
     /// Applies every pending migration to the store's connection.
     pub fn migrate(&self) -> Result<Vec<AppliedMigration>, StoreError> {
         self.migrate_with_options(&crate::migrate::MigrateOptions::default())

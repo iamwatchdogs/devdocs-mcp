@@ -85,6 +85,15 @@ const MIGRATIONS: &[EmbeddedMigration] = &[
         )),
         destructive: false,
     },
+    EmbeddedMigration {
+        version: 8,
+        name: "0008_search_revision",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/migrations/0008_search_revision.sql"
+        )),
+        destructive: false,
+    },
 ];
 
 /// How many migrations ship with the store, in application order.
@@ -332,7 +341,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
 
         let page_url: i64 = conn
             .query_row(

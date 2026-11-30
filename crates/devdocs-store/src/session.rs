@@ -12,7 +12,96 @@ use rusqlite::params;
 use crate::error::StoreError;
 use crate::store::Store;
 
+/// A session claim serialized by the database write lock.
+pub struct SessionClaim<'a> {
+    tx: &'a rusqlite::Transaction<'a>,
+    session_id: &'a str,
+    served_at: &'a str,
+}
+
+impl SessionClaim<'_> {
+    /// Checks whether a content hash was already served.
+    ///
+    /// # Errors
+    /// Returns a store error if the lookup fails.
+    pub fn contains(&self, hash: &[u8; 32]) -> Result<bool, StoreError> {
+        self.tx.query_row("SELECT EXISTS(SELECT 1 FROM session_hashes WHERE session_id = ?1 AND content_hash = ?2)", params![self.session_id, &hash[..]], |row| row.get(0)).map_err(StoreError::Sql)
+    }
+
+    /// Records the content that was served.
+    ///
+    /// # Errors
+    /// Returns a store error if the insert fails.
+    pub fn record(&self, chunk_id: i64, hashes: &[[u8; 32]]) -> Result<(), StoreError> {
+        self.tx.execute("INSERT OR IGNORE INTO session_trajectory(session_id, chunk_id, served_at) VALUES (?1, ?2, ?3)", params![self.session_id, chunk_id, self.served_at])?;
+        for hash in hashes {
+            self.tx.execute("INSERT OR IGNORE INTO session_hashes(session_id, content_hash, served_at) VALUES (?1, ?2, ?3)", params![self.session_id, &hash[..], self.served_at])?;
+        }
+        Ok(())
+    }
+}
+
 impl Store {
+    /// Checks a session hash within the current read snapshot.
+    ///
+    /// # Errors
+    /// Returns a store error if the lookup fails.
+    pub fn has_session_hash(&self, session_id: &str, hash: &[u8; 32]) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM session_hashes WHERE session_id = ?1 AND content_hash = ?2)", params![session_id, &hash[..]], |row| row.get(0)).map_err(StoreError::Sql)
+    }
+
+    /// Ends a search snapshot and claims results if its index stayed unchanged.
+    ///
+    /// `None` asks the caller to repeat the search on a fresh snapshot.
+    ///
+    /// # Errors
+    /// Returns a store error if a transaction or query fails.
+    pub fn claim_snapshot<T, E: From<StoreError>>(
+        &self,
+        marker: (i64, i64),
+        session_id: &str,
+        served_at: &str,
+        select: impl FnOnce(&SessionClaim<'_>, bool) -> Result<T, E>,
+    ) -> Result<Option<T>, E> {
+        let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        conn.execute_batch("COMMIT").map_err(StoreError::from)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::from)?;
+        let revision: i64 = tx
+            .query_row("SELECT revision FROM search_revision", [], |row| row.get(0))
+            .map_err(StoreError::from)?;
+        let count: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM session_hashes WHERE session_id = ?1",
+                [session_id],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from)?;
+        let current = (revision, count);
+        if current != marker {
+            return Ok(None);
+        }
+        let legacy: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_legacy WHERE session_id = ?1)",
+                [session_id],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from)?;
+        let result = select(
+            &SessionClaim {
+                tx: &tx,
+                session_id,
+                served_at,
+            },
+            legacy,
+        )?;
+        tx.commit().map_err(StoreError::from)?;
+        Ok(Some(result))
+    }
+
     /// Runs selection and records its results under one write transaction.
     ///
     /// # Errors

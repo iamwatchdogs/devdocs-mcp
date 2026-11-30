@@ -77,7 +77,7 @@ fn migrations_apply_once() {
     let applied = store.migrate().unwrap();
     let names: Vec<_> = applied.iter().map(|m| m.name.as_str()).collect();
     assert!(names.contains(&"0004_license_gate"), "names: {names:?}");
-    assert_eq!(store.user_version().unwrap(), 7);
+    assert_eq!(store.user_version().unwrap(), 8);
 
     let reapplied = store
         .migrate_with_options(&MigrateOptions::default())

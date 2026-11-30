@@ -506,3 +506,19 @@ fn symbol_ladder_skips_inactive_sources() {
         .unwrap();
     assert_eq!(hits.len(), 1, "only the vue chunk stays");
 }
+
+#[test]
+fn streamed_full_text_search_returns_each_ranked_match_once() {
+    let s = seeded();
+    let expr = build_match_query("routing").into_owned();
+    let mut rows = Vec::new();
+    let found = s
+        .store
+        .visit_fts(&expr, devdocs_store::FtsScope::All, |hit, rank| {
+            rows.push((hit.chunk_id, rank));
+            Ok(())
+        })
+        .unwrap();
+    assert!(found);
+    assert_eq!(rows, vec![(s.title_chunk, 1), (s.body_chunk, 2)]);
+}

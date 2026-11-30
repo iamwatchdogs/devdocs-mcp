@@ -386,7 +386,7 @@ fn mcp_startup_runs_the_store_migrations() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("the user_version reads");
-    assert_eq!(version, 7, "the schema ran every shipped migration");
+    assert_eq!(version, 8, "the schema ran every shipped migration");
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'chunks'",

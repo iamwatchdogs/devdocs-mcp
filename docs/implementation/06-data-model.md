@@ -3,7 +3,7 @@ type: guide
 title: Data Model
 description: The complete SQLite schema for devdocs, the FTS5 configuration, the migration system, and the hashing policy. Targets SQLite 3.54 bundled in rusqlite 0.41.
 tags: [devdocs, sqlite, fts5, schema, migrations]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-11-30T12:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -123,7 +123,7 @@ CREATE TABLE session_trajectory (
 );
 ```
 
-`session_trajectory` keeps the served chunk ids and cascades when a chunk is deleted. Migration `0007_session_hashes.sql` adds `session_hashes`, keyed by session and SHA-256 hash, and backfills it from the existing trajectory. It records canonical chunk-body hashes and non-empty rendered snippet hashes. These rows survive chunk replacement, so a later ingest cannot erase session history. Since older rows do not contain the snippets already served, the migration also marks those session IDs in `session_legacy`; those sessions must use a new ID. Neither table has a TTL or eviction; a prune command is future work. The serving contract is in docs/implementation/08 §Session dedup.
+`session_trajectory` keeps the served chunk ids and cascades when a chunk is deleted. Migration `0007_session_hashes.sql` adds `session_hashes`, keyed by session and SHA-256 hash, and backfills it from the existing trajectory. It records canonical chunk-body hashes and non-empty rendered snippet hashes. These rows survive chunk replacement, so a later ingest cannot erase session history. Since older rows do not contain the snippets already served, the migration also marks those session IDs in `session_legacy`; those sessions must use a new ID. Migration `0008_search_revision.sql` increments a revision when source, chunk, or symbol rows change. Session searches compare this revision and their session history before they claim results. Neither table has a TTL or eviction; a prune command is future work. The serving contract is in docs/implementation/08 §Session dedup.
 
 ## License-gate state (migration 0004)
 

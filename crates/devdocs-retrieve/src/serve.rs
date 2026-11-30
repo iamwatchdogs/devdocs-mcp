@@ -6,7 +6,6 @@
 //! `open`/`verify` read paths; the CLI edge maps
 //! [`RetrieveError`] onto the model error and exit codes.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use devdocs_model::LicenseStatus;
@@ -153,11 +152,16 @@ pub fn search_packed(
 ) -> Result<PackedSearch, RetrieveError> {
     let resolved = resolve(query, ctx);
 
-    // Plan the rungs from the resolution. The headroom is 4× the requested
-    // hits (docs/08 §Rungs, rungs 1 and 2). The version pick hoists ahead
+    // Session searches must reach past all previously served candidates.
+    // Other searches use the normal 4× headroom (docs/08 §Rungs).
+    // The version pick hoists ahead
     // of the rungs so the symbol rung pins to the served version exactly
     // like the FTS rungs do.
-    let headroom = plan.limit.saturating_mul(4).max(1);
+    let headroom = if plan.session.is_some() {
+        u32::MAX
+    } else {
+        plan.limit.saturating_mul(4).max(1)
+    };
     let served = version_pick(store, &resolved)?;
     let mut rung_hits: Vec<Vec<Hit>> = match &served {
         Some(pinned) => symbol_rungs(store, &query.text, &pinned.source_ids, headroom, 0)?.0,
@@ -210,33 +214,7 @@ pub fn search_packed(
     })
 }
 
-/// The session dedup stage (docs/implementation/08 §Session dedup), the
-/// last fused-list stage before the budget pack: with a session id, the
-/// already-served chunks stably partition behind the unserved ones — both
-/// partitions keep fused order, ties by chunk id included — and the pack
-/// walks the unserved partition first. The stage sits after
-/// [`resume_after_cursor`], so a paginated session query continues inside
-/// the unserved partition instead of skipping it.
-///
-/// The escape valve: a served chunk enters the pack only after every
-/// unserved fused candidate is packed — because the pack simply walks the
-/// reordered list. A fully exhausted session (an identical re-query whose
-/// every fused candidate is already served) therefore re-serves the same
-/// page rather than missing, which keeps the packer's never-drops-rank-1
-/// contract (docs/implementation/08 §Fusion and budget) and the
-/// miss-envelope contract intact.
-///
-/// Recording happens here, inside the retrieve core after the pack, so
-/// the CLI and the MCP paths record identically: exactly the packed chunk
-/// ids land in `session_trajectory` under the current instant. A
-/// sessionless plan touches no trajectory state — no read, no write — so
-/// the sessionless output stays byte-identical
-/// (docs/implementation/08 §CLI contract). The miss paths (nothing
-/// fused) return before this stage and record nothing.
-///
-/// # Errors
-/// [`RetrieveError::Store`] when the trajectory read or the recording
-/// fails — surfaced, not swallowed.
+/// Filters served content and records the packed results atomically.
 fn session_partition_and_pack(
     store: &Store,
     fused: Vec<(Hit, f64)>,
@@ -246,24 +224,45 @@ fn session_partition_and_pack(
     let Some(session) = plan.session.as_deref() else {
         return Ok(pack(fused, limit, plan.max_tokens));
     };
-    let served: HashSet<i64> = store.served_chunk_ids(session)?.into_iter().collect();
-    // The stable partition: unserved keep their fused order first, the
-    // already-served follow in fused order — the only reordering the
-    // stage applies.
-    let mut unserved = Vec::with_capacity(fused.len());
-    let mut already_served = Vec::new();
-    for pair in fused {
-        if served.contains(&pair.0.chunk_id) {
-            already_served.push(pair);
-        } else {
-            unserved.push(pair);
-        }
-    }
-    unserved.extend(already_served);
-    let packed = pack(unserved, limit, plan.max_tokens);
-    let packed_ids: Vec<i64> = packed.items.iter().map(|(hit, _)| hit.chunk_id).collect();
-    store.record_served(session, &packed_ids, &now_rfc3339())?;
-    Ok(packed)
+    Ok(
+        store.with_session(session, &now_rfc3339(), |mut seen, legacy| {
+            if legacy {
+                return (pack(Vec::new(), limit, plan.max_tokens), Vec::new());
+            }
+            let unseen = fused
+                .into_iter()
+                .filter(|(hit, _)| {
+                    let snippet = crate::item::served_snippet(hit);
+                    let snippet_hash =
+                        (!snippet.is_empty()).then(|| devdocs_store::content_hash(&snippet));
+                    if seen.contains(&hit.content_hash)
+                        || snippet_hash.is_some_and(|hash| seen.contains(&hash))
+                    {
+                        return false;
+                    }
+                    seen.insert(hit.content_hash);
+                    if let Some(hash) = snippet_hash {
+                        seen.insert(hash);
+                    }
+                    true
+                })
+                .collect();
+            let packed = pack(unseen, limit, plan.max_tokens);
+            let selected = packed
+                .items
+                .iter()
+                .map(|(hit, _)| {
+                    let mut hashes = vec![hit.content_hash];
+                    let snippet = crate::item::served_snippet(hit);
+                    if !snippet.is_empty() {
+                        hashes.push(devdocs_store::content_hash(&snippet));
+                    }
+                    (hit.chunk_id, hashes)
+                })
+                .collect();
+            (packed, selected)
+        })?,
+    )
 }
 
 /// The exact symbol lookup (docs/08 §CLI contract: `devdocs symbol

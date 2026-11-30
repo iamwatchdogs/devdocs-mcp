@@ -1,6 +1,5 @@
 //! The session dedup in the serve core (docs/implementation/08 §Session
-//! dedup): the stable-partition down-rank, the exhausted-session escape
-//! valve, the cursor composition, and the recording rules — exactly the
+//! dedup): content exclusion, cursor composition, and the recording rules — exactly the
 //! packed ids, nothing on the miss paths, nothing sessionless. Chunks
 //! seed directly through the testkit, bypassing ingest, the same shape
 //! `flagged_serve.rs` uses.
@@ -42,6 +41,12 @@ fn routing_store(count: usize) -> (TempDir, devdocs_store::Store, Vec<i64>) {
                 None,
                 &format!("# Section {index}\n\n{}", body(index)),
             )?);
+            let hash =
+                devdocs_store::content_hash(&format!("# Section {index}\n\n{}", body(index)));
+            conn.execute(
+                "UPDATE chunks SET content_hash = ?1 WHERE chunk_id = ?2",
+                rusqlite::params![&hash[..], ids[index]],
+            )?;
         }
         Ok(())
     })
@@ -178,103 +183,262 @@ fn the_second_session_query_down_ranks_the_served_chunks() {
     assert_eq!(recorded, all);
 }
 
-/// The partition order is deterministic: with the same fused candidates
-/// and trajectory state the serving order repeats exactly, and inside
-/// each partition the fused order (ties by chunk id) holds.
+/// A drained session returns an empty page with no continuation.
 #[test]
-fn the_partition_order_is_deterministic() {
-    let (dir, store, _ids) = routing_store(4);
-
-    let _ = run(
+fn an_exhausted_session_does_not_serve_text_again() {
+    let (dir, store, _) = routing_store(4);
+    let first = run(
         &store,
         dir.path(),
         "routing",
-        &session_plan(2, Some("s1"), None),
+        &session_plan(8, Some("s1"), None),
     );
-    let page2a = run(
+    assert_eq!(first.results.len(), 4);
+    let empty = run(
         &store,
         dir.path(),
         "routing",
-        &session_plan(2, Some("s1"), None),
+        &session_plan(8, Some("s1"), None),
     );
-    // Now every chunk is served, so the next two runs see identical
-    // trajectory state — and must serve the identical order.
-    let drained_a = run(
-        &store,
-        dir.path(),
-        "routing",
-        &session_plan(2, Some("s1"), None),
-    );
-    let drained_b = run(
-        &store,
-        dir.path(),
-        "routing",
-        &session_plan(2, Some("s1"), None),
-    );
-    assert_eq!(
-        served_sections(&drained_a),
-        served_sections(&drained_b),
-        "the same candidates and trajectory state serve the same order"
-    );
-    // Each partition keeps the fused order: the drained runs re-serve the
-    // top fused chunks a sessionless run ranks first, and the page-2 run
-    // served the bottom fused chunks in a sessionless run's tail order.
-    let sessionless = run(&store, dir.path(), "routing", &session_plan(2, None, None));
-    let fused_head = served_sections(&sessionless);
-    assert_eq!(served_sections(&drained_a), fused_head);
-    let tail_sessionless = run(&store, dir.path(), "routing", &session_plan(4, None, None));
-    let fused_tail: Vec<String> = served_sections(&tail_sessionless)
-        .into_iter()
-        .filter(|section| !fused_head.contains(section))
-        .collect();
-    assert_eq!(served_sections(&page2a), fused_tail);
+    assert_eq!(empty.results.len(), 0);
+    assert!(!empty.truncated);
+    assert_eq!(empty.next_cursor, None);
 }
 
-/// The escape valve: once every fused candidate is served, an identical
-/// re-query re-serves the same page — the pack never returns a miss
-/// envelope, and the re-served order matches a sessionless run's fused
-/// order (docs/implementation/08 §Session dedup).
+/// Identical content under different ids is returned at most once.
 #[test]
-fn an_exhausted_session_re_serves_rather_than_missing() {
-    let (dir, store, _ids) = routing_store(4);
-    let db = dir.path().join("docs.db");
-    let map = section_map(&db);
+fn identical_content_is_not_repeated_across_chunk_ids() {
+    let (dir, store, ids) = routing_store(2);
+    let conn = Connection::open(dir.path().join("docs.db")).unwrap();
+    conn.execute("UPDATE chunks SET content_hash = (SELECT content_hash FROM chunks WHERE chunk_id = ?1), text = (SELECT text FROM chunks WHERE chunk_id = ?1) WHERE chunk_id = ?2", rusqlite::params![ids[0], ids[1]]).unwrap();
+    let first = run(
+        &store,
+        dir.path(),
+        "routing",
+        &session_plan(8, Some("same"), None),
+    );
+    assert_eq!(first.results.len(), 1);
+    assert!(!first.truncated);
+    let second = run(
+        &store,
+        dir.path(),
+        "routing",
+        &session_plan(8, Some("same"), None),
+    );
+    assert_eq!(second.results.len(), 0);
+}
 
-    // Drain the session: two pages cover all four chunks.
-    let _ = run(
-        &store,
-        dir.path(),
-        "routing",
-        &session_plan(2, Some("s1"), None),
-    );
-    let _ = run(
-        &store,
-        dir.path(),
-        "routing",
-        &session_plan(2, Some("s1"), None),
-    );
-    assert_eq!(store.served_chunk_ids("s1").unwrap().len(), 4);
-
-    // The identical re-query still serves the full page, never a miss.
-    let reserved = run(
-        &store,
-        dir.path(),
-        "routing",
-        &session_plan(2, Some("s1"), None),
-    );
-    assert_eq!(reserved.results.len(), 2, "the pack still serves");
-    // The re-served order is the fused order of the served partition —
-    // the sessionless run over the same DB ranks the same chunks the
-    // same way.
-    let sessionless = run(&store, dir.path(), "routing", &session_plan(2, None, None));
-    assert_eq!(served_sections(&reserved), served_sections(&sessionless));
-    let reserved_ids = served_chunk_ids(&reserved, &map);
-    for id in &reserved_ids {
-        assert!(
-            store.served_chunk_ids("s1").unwrap().contains(id),
-            "the re-served chunk stays recorded"
+/// Identical rendered snippets are not repeated when chunk bodies differ.
+#[test]
+fn identical_snippets_are_not_repeated_across_distinct_bodies() {
+    let (dir, store, _) = routing_store(0);
+    let conn = Connection::open(dir.path().join("docs.db")).unwrap();
+    let source: i64 = conn
+        .query_row("SELECT source_id FROM sources LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    for index in 0..2 {
+        let text = format!(
+            "routing alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau {index}"
         );
+        let id = devdocs_testkit::seed_chunk(
+            &conn,
+            source,
+            index,
+            &format!("[\"Part {index}\"]"),
+            None,
+            &text,
+        )
+        .unwrap();
+        let hash = devdocs_store::content_hash(&text);
+        conn.execute(
+            "UPDATE chunks SET content_hash = ?1 WHERE chunk_id = ?2",
+            rusqlite::params![&hash[..], id],
+        )
+        .unwrap();
     }
+    let unrestricted = run(&store, dir.path(), "routing", &session_plan(8, None, None));
+    assert_eq!(unrestricted.results.len(), 2);
+    assert_eq!(
+        unrestricted.results[0].snippet,
+        unrestricted.results[1].snippet
+    );
+    let page = run(
+        &store,
+        dir.path(),
+        "routing",
+        &session_plan(8, Some("same-snippet"), None),
+    );
+    assert_eq!(page.results.len(), 1);
+    assert!(!page.truncated);
+    assert_eq!(
+        run(
+            &store,
+            dir.path(),
+            "routing",
+            &session_plan(8, Some("same-snippet"), None)
+        )
+        .results
+        .len(),
+        0
+    );
+}
+
+/// A repeated query after earlier pages does not advertise served content.
+#[test]
+fn partially_served_session_does_not_offer_false_pagination() {
+    let (dir, store, _) = routing_store(3);
+    let first = run(
+        &store,
+        dir.path(),
+        "routing",
+        &session_plan(2, Some("s1"), None),
+    );
+    assert!(first.truncated);
+    let last = run(
+        &store,
+        dir.path(),
+        "routing",
+        &session_plan(1, Some("s1"), None),
+    );
+    assert_eq!(last.results.len(), 1);
+    assert!(!last.truncated);
+    assert_eq!(last.next_cursor, None);
+}
+
+/// Deleting a previously served chunk does not erase its content history.
+#[test]
+fn content_history_survives_chunk_replacement() {
+    let (dir, store, ids) = routing_store(1);
+    let first = run(
+        &store,
+        dir.path(),
+        "routing",
+        &session_plan(8, Some("s1"), None),
+    );
+    assert_eq!(first.results.len(), 1);
+    let conn = Connection::open(dir.path().join("docs.db")).unwrap();
+    conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
+    let (source, text, hash): (i64, String, Vec<u8>) = conn
+        .query_row(
+            "SELECT source_id, text, content_hash FROM chunks WHERE chunk_id = ?1",
+            [ids[0]],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    conn.execute("DELETE FROM chunks WHERE chunk_id = ?1", [ids[0]])
+        .unwrap();
+    let replacement =
+        devdocs_testkit::seed_chunk(&conn, source, 1, "[\"Replacement\"]", None, &text).unwrap();
+    conn.execute(
+        "UPDATE chunks SET content_hash = ?1 WHERE chunk_id = ?2",
+        rusqlite::params![hash, replacement],
+    )
+    .unwrap();
+    let next = run(
+        &store,
+        dir.path(),
+        "routing",
+        &session_plan(8, Some("s1"), None),
+    );
+    assert_eq!(next.results.len(), 0);
+}
+
+/// Concurrent requests through separate connections claim content once.
+#[test]
+fn concurrent_searches_do_not_serve_the_same_content() {
+    use std::sync::{Arc, Barrier};
+    let (dir, store, _) = routing_store(1);
+    let second = devdocs_store::Store::open(&dir.path().join("docs.db")).unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    std::thread::scope(|scope| {
+        let first_barrier = Arc::clone(&barrier);
+        let first_store = &store;
+        let path = dir.path();
+        let first = scope.spawn(move || {
+            first_barrier.wait();
+            run(
+                first_store,
+                path,
+                "routing",
+                &session_plan(8, Some("race"), None),
+            )
+        });
+        let second_barrier = Arc::clone(&barrier);
+        let other = scope.spawn(move || {
+            second_barrier.wait();
+            run(
+                &second,
+                path,
+                "routing",
+                &session_plan(8, Some("race"), None),
+            )
+        });
+        let lengths = [
+            first.join().unwrap().results.len(),
+            other.join().unwrap().results.len(),
+        ];
+        assert_eq!(lengths.iter().sum::<usize>(), 1);
+    });
+}
+
+/// A session can reach results past the normal four-result retrieval head.
+#[test]
+fn a_session_reaches_unseen_results_past_the_initial_headroom() {
+    let (dir, store, _) = routing_store(7);
+    for index in 0..7 {
+        let page = run(
+            &store,
+            dir.path(),
+            "routing",
+            &session_plan(1, Some("long"), None),
+        );
+        assert_eq!(page.results.len(), 1, "result {index}");
+        assert_eq!(page.truncated, index < 6);
+    }
+    assert_eq!(
+        run(
+            &store,
+            dir.path(),
+            "routing",
+            &session_plan(1, Some("long"), None)
+        )
+        .results
+        .len(),
+        0
+    );
+}
+
+/// Migrated sessions cannot safely infer snippets served by earlier versions.
+#[test]
+fn a_legacy_session_requires_a_new_session_id() {
+    let (dir, store, _) = routing_store(2);
+    let conn = Connection::open(dir.path().join("docs.db")).unwrap();
+    conn.execute("INSERT INTO session_legacy(session_id) VALUES ('old')", [])
+        .unwrap();
+    assert_eq!(
+        run(
+            &store,
+            dir.path(),
+            "routing",
+            &session_plan(8, Some("old"), None)
+        )
+        .results
+        .len(),
+        0
+    );
+    assert_eq!(
+        run(
+            &store,
+            dir.path(),
+            "routing",
+            &session_plan(8, Some("new"), None)
+        )
+        .results
+        .len(),
+        2
+    );
 }
 
 /// Cursor and session compose: `--cursor` cuts the fused list first, so

@@ -4,6 +4,8 @@
 //! down-ranks them. The serving core reads and writes it through these
 //! two calls; no other module touches the table.
 
+use std::collections::HashSet;
+
 use rusqlite::TransactionBehavior;
 use rusqlite::params;
 
@@ -11,6 +13,48 @@ use crate::error::StoreError;
 use crate::store::Store;
 
 impl Store {
+    /// Runs selection and records its results under one write transaction.
+    ///
+    /// # Errors
+    /// Returns a store error if the transaction or a query fails.
+    pub fn with_session<T>(
+        &self,
+        session_id: &str,
+        served_at: &str,
+        select: impl FnOnce(HashSet<[u8; 32]>, bool) -> (T, Vec<(i64, Vec<[u8; 32]>)>),
+    ) -> Result<T, StoreError> {
+        let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let hashes = {
+            let mut stmt =
+                tx.prepare("SELECT content_hash FROM session_hashes WHERE session_id = ?1")?;
+            let rows = stmt.query_map([session_id], |row| row.get::<_, Vec<u8>>(0))?;
+            let mut hashes = HashSet::new();
+            for row in rows {
+                let bytes = row?;
+                let hash: [u8; 32] = bytes
+                    .try_into()
+                    .map_err(|_| StoreError::Sql(rusqlite::Error::InvalidQuery))?;
+                hashes.insert(hash);
+            }
+            hashes
+        };
+        let legacy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_legacy WHERE session_id = ?1)",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        let (result, selected) = select(hashes, legacy);
+        for (id, hashes) in selected {
+            tx.execute("INSERT OR IGNORE INTO session_trajectory(session_id, chunk_id, served_at) VALUES (?1, ?2, ?3)", params![session_id, id, served_at])?;
+            for hash in hashes {
+                tx.execute("INSERT OR IGNORE INTO session_hashes(session_id, content_hash, served_at) VALUES (?1, ?2, ?3)", params![session_id, &hash[..], served_at])?;
+            }
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
     /// The chunk ids one session has already been served, ordered by
     /// chunk id ascending — the primary key makes the read a pure index
     /// scan, and the caller consumes the ids as a set, so the ascending
@@ -66,6 +110,12 @@ impl Store {
                     .map_err(StoreError::Sql)?;
             }
         }
+        tx.execute(
+            "INSERT OR IGNORE INTO session_hashes(session_id, content_hash, served_at) \
+             SELECT t.session_id, c.content_hash, t.served_at FROM session_trajectory t \
+             JOIN chunks c ON c.chunk_id = t.chunk_id WHERE t.session_id = ?1",
+            [session_id],
+        )?;
         tx.commit().map_err(StoreError::Sql)?;
         Ok(())
     }

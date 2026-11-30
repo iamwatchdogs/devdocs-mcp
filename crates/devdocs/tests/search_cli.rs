@@ -732,14 +732,9 @@ fn a_quarantined_only_match_exits_two_with_the_quarantine_hint() {
     );
 }
 
-/// Session dedup over the CLI (docs/implementation/08 §Session dedup):
-/// a repeated identical query under one session reorders the output —
-/// the served chunks down-rank behind unserved ones, so every page
-/// serves new content until the corpus exhausts — and once every
-/// candidate is served, the escape valve re-serves a page rather than
-/// missing, so the pack never comes back empty.
+/// Session searches return distinct chunks and an empty result when exhausted.
 #[test]
-fn a_session_down_ranks_served_chunks_and_never_serves_an_empty_pack() {
+fn a_session_returns_distinct_chunks_until_exhausted() {
     let (env, config) = indexed_env();
     let cfg = ["--config", config.to_str().expect("config path")];
     let args = [
@@ -763,10 +758,12 @@ fn a_session_down_ranks_served_chunks_and_never_serves_an_empty_pack() {
         assert_eq!(code, 0, "every page serves: {stdout:?} {stderr:?}");
         let page: Value = serde_json::from_str(stdout.trim()).expect("the envelope parses");
         let refs = result_refs(&page);
-        assert_eq!(refs.len(), 1, "the limit cut the page to one: {page}");
-        if pages.contains(&refs) {
+        if refs.is_empty() {
+            assert_eq!(page["truncated"], false);
             break;
         }
+        assert_eq!(refs.len(), 1, "the limit cut the page to one: {page}");
+        assert!(!pages.contains(&refs), "a session must not repeat a page");
         pages.push(refs);
     }
     assert!(

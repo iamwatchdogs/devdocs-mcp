@@ -129,3 +129,35 @@ fn an_empty_slice_records_nothing() {
     assert_eq!(store.served_chunk_ids("s1").unwrap(), Vec::<i64>::new());
     assert_eq!(rows(&db, "s1").len(), 0, "ids: {ids:?}");
 }
+
+/// Migrating an existing trajectory retains the content hash.
+#[test]
+fn migration_preserves_existing_session_history() {
+    let (_dir, store, db, ids) = store_with_chunks(1);
+    store
+        .record_served("old", &ids, "2026-01-01T00:00:00Z")
+        .unwrap();
+    drop(store);
+    let mut conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "DROP TABLE session_hashes; DROP TABLE session_legacy; PRAGMA user_version = 6;",
+    )
+    .unwrap();
+    devdocs_store::migrate(&mut conn).unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM session_hashes WHERE session_id = 'old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+    let legacy: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM session_legacy WHERE session_id = 'old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(legacy, 1);
+}

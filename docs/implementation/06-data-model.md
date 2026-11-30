@@ -3,7 +3,7 @@ type: guide
 title: Data Model
 description: The complete SQLite schema for devdocs, the FTS5 configuration, the migration system, and the hashing policy. Targets SQLite 3.54 bundled in rusqlite 0.41.
 tags: [devdocs, sqlite, fts5, schema, migrations]
-timestamp: 2026-11-29T16:55:00Z
+timestamp: 2026-11-30T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -123,7 +123,7 @@ CREATE TABLE session_trajectory (
 );
 ```
 
-`session_trajectory` carries no TTL and no eviction in v1: it is local SQLite (docs/implementation/09 §Local storage controls), one row per `(session, chunk)` pair, deduplicated by the primary key — a re-served chunk keeps its first served-at instant, so the table grows by one row per distinct served chunk per session and never rewrites. A chunk delete cascades into the table (the `ON DELETE CASCADE` above), so a re-sync that replaces generations clears the affected dedup state. No decay applies. A prune command is future work; the serving contract lives in docs/implementation/08 §Session dedup.
+`session_trajectory` keeps the served chunk ids and cascades when a chunk is deleted. Migration `0007_session_hashes.sql` adds `session_hashes`, keyed by session and SHA-256 hash, and backfills it from the existing trajectory. It records canonical chunk-body hashes and non-empty rendered snippet hashes. These rows survive chunk replacement, so a later ingest cannot erase session history. Since older rows do not contain the snippets already served, the migration also marks those session IDs in `session_legacy`; those sessions must use a new ID. Neither table has a TTL or eviction; a prune command is future work. The serving contract is in docs/implementation/08 §Session dedup.
 
 ## License-gate state (migration 0004)
 

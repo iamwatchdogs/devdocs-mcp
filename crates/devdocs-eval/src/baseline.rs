@@ -20,7 +20,8 @@ pub struct BaselineFailureRate {
 /// gate (`Retrieval failures`) and the metrics row whose first cell is
 /// `failure rate`. Both print the value as a leading three-decimal number,
 /// optionally followed by a parenthetical — the raw counts on a generated
-/// report, a free-text note on the Phase 1 report. The gate-table row wins
+/// report, a free-text note on the Phase 1 report. Counts take precedence
+/// over the rounded rate. The gate-table row wins
 /// when both appear; a report with neither line, or with a value cell that
 /// does not start with a parseable number, yields `None`.
 #[must_use]
@@ -53,11 +54,31 @@ fn row_cells(line: &str) -> Option<(&str, &str)> {
     (!first.is_empty() && !second.is_empty()).then_some((first, second))
 }
 
-/// Parses a value cell into the baseline: its leading decimal number. A
-/// parenthetical may follow — the raw counts on a generated report, a
-/// note on the Phase 1 one — and carries nothing the gate reads.
+/// Counts in generated reports retain the precision lost in display.
 fn parse_value(cell: &str) -> Option<BaselineFailureRate> {
-    parse_leading_number(cell).map(|rate| BaselineFailureRate { rate })
+    let displayed = parse_leading_number(cell)?;
+    if !(0.0..=1.0).contains(&displayed) {
+        return None;
+    }
+    let Some(parenthetical) = cell.split_once('(').map(|(_, tail)| tail) else {
+        return Some(BaselineFailureRate { rate: displayed });
+    };
+    let counts = parenthetical.split(')').next()?;
+    if !counts.contains('/') {
+        return Some(BaselineFailureRate { rate: displayed });
+    }
+    if !parenthetical.contains(')') {
+        return None;
+    }
+    let (hits, total) = counts.split_once('/')?;
+    let hits: u32 = hits.trim().parse().ok()?;
+    let total: u32 = total.trim().parse().ok()?;
+    if total == 0 || hits > total {
+        return None;
+    }
+    Some(BaselineFailureRate {
+        rate: f64::from(hits) / f64::from(total),
+    })
 }
 
 /// The decimal number the cell text starts with; `None` when the text
@@ -119,13 +140,12 @@ mod tests {
         assert_eq!(baseline.rate, 0.0);
     }
 
-    /// A generated report carries the raw counts in the parenthetical;
-    /// the rate parse reads past it.
+    /// A generated report's raw counts retain the unrounded rate.
     #[test]
     fn a_generated_row_parses_its_rate_behind_the_counts() {
         let report = "| Retrieval failures | 0.021 (1/48) | −49% vs the Phase 1 gate baseline | 2 | FAIL |\n";
         let baseline = parse_failure_rate(report).unwrap();
-        assert_eq!(baseline.rate, 0.021);
+        assert_eq!(baseline.rate, 1.0 / 48.0);
     }
 
     /// Without the gate-table row, the metrics line carries the rate.
@@ -140,7 +160,7 @@ mod tests {
 | failure rate | 0.104 (5/48) |
 ";
         let baseline = parse_failure_rate(report).unwrap();
-        assert_eq!(baseline.rate, 0.104);
+        assert_eq!(baseline.rate, 5.0 / 48.0);
     }
 
     /// The gate-table row wins when both carriers appear.
@@ -172,6 +192,27 @@ mod tests {
             parse_failure_rate("| Retrieval failures | . . . | −49% | 2 | PASS |"),
             None
         );
+    }
+
+    #[test]
+    fn small_nonzero_counts_do_not_round_the_baseline_to_zero() {
+        let report = "| Retrieval failures | 0.000 (1/5000) | −49% | 2 | FAIL |";
+        assert_eq!(parse_failure_rate(report).unwrap().rate, 1.0 / 5000.0);
+    }
+
+    #[test]
+    fn invalid_counts_and_out_of_range_rates_are_rejected() {
+        for value in [
+            "0.000 (0/0)",
+            "0.000 (2/1)",
+            "0.000 (x/1)",
+            "0.000 (1/2",
+            "-0.1",
+            "1.1",
+        ] {
+            let report = format!("| Retrieval failures | {value} | threshold | 2 | FAIL |");
+            assert_eq!(parse_failure_rate(&report), None, "{value}");
+        }
     }
 
     /// A missing baseline report is `Ok(None)`; a report that exists but

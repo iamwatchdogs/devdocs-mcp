@@ -3,7 +3,7 @@ type: guide
 title: Retrieval and Interfaces (L3 + L4)
 description: The hybrid retrieval pipeline, version resolution, budget enforcement, fallback ladder, the result shape, the full CLI contract, and the MCP adapter.
 tags: [devdocs, retrieval, cli, mcp, rrf, max-tokens]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-11-30T12:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -124,11 +124,11 @@ The unified shape for CLI JSON and MCP structured output (research: retrieval-de
 
 With `--session <id>` (and the `session` parameter on MCP `search_docs`), the search core excludes previously served content using the session's chunk-body and rendered-snippet hashes (docs/implementation/06 §Schema). Identical content from different chunks and identical non-empty snippets are served once per session. The first eligible match retains fused order.
 
-The cursor cuts the fused order before served content is removed. The budget pack operates only on eligible candidates, so `truncated` and `next_cursor` describe content that can still be served. If all candidates were served, search returns a successful empty envelope with no cursor. Session searches use a fixed candidate budget across the retrieval rungs. If a rung exceeds its budget, the search fails with a request to narrow the query; it does not return a partial ranking or record any results. Session history checks are limited to these candidate hashes.
+The cursor cuts the fused order before served content is removed. The budget pack operates only on eligible candidates, so `truncated` and `next_cursor` describe content that can still be served. If all candidates were served, search returns a successful empty envelope with no cursor. Session searches stream each retrieval rung from a stable snapshot and fuse the results in a private disk-backed temporary database. The fusion database is limited to 256 MiB; if it fills, the search returns an error and records no results. SQLite can use additional temporary space to sort full-text and symbol matches.
 
 Sessions with history from before migration `0007` return a usage error because their earlier rendered snippets cannot be reconstructed. The error asks for a new session ID.
 
-The core selects and records results inside one SQLite immediate transaction, so simultaneous CLI or MCP searches cannot serve the same content in one session. Both interfaces use the same core. Only packed results are recorded. A sessionless search reads and writes no trajectory state. `open`, `verify`, and `symbol` do not use sessions. Session history has no TTL or eviction in v1; session IDs never reach logs.
+The core selects results in a read snapshot, then checks the index revision and session history and records the selected page in one SQLite immediate transaction. A changed revision or session history causes a retry, so simultaneous CLI or MCP searches cannot serve the same content in one session. Both interfaces use the same core. Only packed results are recorded. Human CLI search displays metadata but does not record unseen snippet text; JSON search records the snippets it returns. Human search and open output include fetched time, adapter, and extractor for each result. A sessionless search reads and writes no trajectory state. `open`, `verify`, and `symbol` do not use sessions. Session history has no TTL or eviction in v1; session IDs never reach logs.
 
 Ref derivation: `docs://<library>/v<version>/<page>@<path>[#<fragment>]` — the page part qualifies the served page and is optional. The page is the chunk's page URL path relative to the source root (the path component of the linked page URL after the authority); a chunk without a usable page URL derives the page-less form. A chunk with an empty section path (content before the first heading), and any path segment whose heading has no ASCII alphanumerics (non-ASCII or punctuation-only text slugs to empty), gets the placeholder segment `index` in its path — `docs://<library>/v<version>/index`. A symbol that slugs to empty leaves the fragment out.
 

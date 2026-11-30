@@ -252,6 +252,10 @@ fn attribution_joins_into_the_envelope_and_the_human_open_output() {
         stdout.contains("© Acme Corp documentation"),
         "stdout: {stdout:?}"
     );
+    let item = envelope.results.first().unwrap();
+    assert!(stdout.contains(&item.fetched_at), "stdout: {stdout:?}");
+    assert!(stdout.contains(&item.adapter), "stdout: {stdout:?}");
+    assert!(stdout.contains(&item.extractor), "stdout: {stdout:?}");
 }
 
 /// Parses one JSON envelope off the stderr miss channel.
@@ -774,4 +778,40 @@ fn a_session_returns_distinct_chunks_until_exhausted() {
         pages.len() < 8,
         "pagination exhausted the corpus within the cap: {pages:?}"
     );
+}
+
+#[test]
+fn human_search_shows_provenance_and_does_not_claim_unseen_text() {
+    let (env, config) = indexed_env();
+    let cfg = config.to_str().expect("config path");
+    let (code, human, stderr) = output(
+        env.cmd(),
+        &[
+            "search",
+            "client",
+            "--session",
+            "human-first",
+            "--config",
+            cfg,
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(human.contains("fetched "), "{human}");
+    assert!(human.contains("llms_txt / "), "{human}");
+    let (code, json, stderr) = output(
+        env.cmd(),
+        &[
+            "search",
+            "client",
+            "--session",
+            "human-first",
+            "--json",
+            "--config",
+            cfg,
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let envelope: ResultEnvelope = serde_json::from_str(json.trim()).unwrap();
+    assert_ne!(envelope.results.len(), 0);
+    assert_ne!(envelope.results[0].snippet, "");
 }

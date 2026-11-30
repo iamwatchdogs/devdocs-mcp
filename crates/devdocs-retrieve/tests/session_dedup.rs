@@ -438,25 +438,17 @@ fn a_legacy_session_requires_a_new_session_id() {
     );
 }
 
-/// Broad session searches fail explicitly without recording partial results.
+/// Broad queries stream beyond the former candidate limit.
 #[test]
-fn a_broad_session_query_returns_an_actionable_error() {
+fn a_broad_session_query_returns_new_content() {
     let (dir, store, _) = routing_store(1025);
-    let error = search(
-        &store,
-        &Query::new("routing", None, None),
-        dir.path(),
-        &session_plan(1, Some("broad"), None),
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("narrow the query"));
-    assert_eq!(store.served_chunk_ids("broad").unwrap().len(), 0);
-    assert_eq!(
-        run(&store, dir.path(), "routing", &session_plan(1, None, None))
-            .results
-            .len(),
-        1
-    );
+    let plan = session_plan(1, Some("broad"), None);
+    let first = run(&store, dir.path(), "routing", &plan);
+    let second = run(&store, dir.path(), "routing", &plan);
+    assert_eq!(first.results.len(), 1);
+    assert_eq!(second.results.len(), 1);
+    assert_ne!(first.results[0].section, second.results[0].section);
+    assert!(first.truncated);
 }
 
 /// A query at the candidate budget remains valid.

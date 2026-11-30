@@ -63,14 +63,38 @@ pub fn run_search(
     cursor: Option<u64>,
     session: Option<&str>,
 ) -> Result<ResultEnvelope, Error> {
+    run_search_with_mode(
+        config,
+        query,
+        library,
+        version,
+        limit,
+        cursor,
+        session.map(|id| (id, true)),
+    )
+}
+
+/// Runs a search with the session recording policy for the output mode.
+///
+/// # Errors
+/// Returns the same errors as [`run_search`].
+pub(crate) fn run_search_with_mode(
+    config: &Config,
+    query: &str,
+    library: Option<&str>,
+    version: Option<&str>,
+    limit: Option<u32>,
+    cursor: Option<u64>,
+    session: Option<(&str, bool)>,
+) -> Result<ResultEnvelope, Error> {
     let store = wiring::open_store(config, false)?;
     let plan = devdocs_retrieve::Plan {
         limit: limit.unwrap_or(config.search.limit_default),
         max_tokens: config.search.max_tokens_default,
         rrf_k: config.search.rrf_k,
         cursor,
-        session: session.map(str::to_owned),
-        record_session: true,
+        session: session.map(|(id, _)| id.to_owned()),
+        record_session: session.is_some_and(|(_, record)| record),
     };
     let query = devdocs_retrieve::Query::new(query, library, version);
     let project = project_dir()?;

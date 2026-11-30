@@ -35,9 +35,6 @@ pub enum UsageError {
     /// A migrated session has incomplete content history.
     #[error("this session predates content tracking; use a new session ID")]
     LegacySession,
-    /// A session query exceeded the bounded candidate budget.
-    #[error("session search has too many matches; narrow the query or specify a library")]
-    SessionSearchTooBroad,
 }
 
 impl From<MissReason> for RetrieveError {

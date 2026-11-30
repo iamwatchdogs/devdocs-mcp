@@ -156,45 +156,6 @@ pub fn symbol_rungs(
     Ok((Vec::new(), None))
 }
 
-/// Runs the symbol ladder with a shared candidate budget across sources.
-///
-/// # Errors
-/// Returns an error if the store fails or the candidate budget is exceeded.
-pub fn symbol_rungs_bounded(
-    store: &Store,
-    query: &str,
-    source_ids: &[i64],
-    budget: u32,
-) -> Result<Vec<Vec<Hit>>, RetrieveError> {
-    let normalized = normalize_symbol(query);
-    if normalized.is_empty() || source_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    for (mode, candidate) in ladder_attempts(&normalized) {
-        let mut remaining = budget;
-        let mut rungs = Vec::with_capacity(source_ids.len());
-        for id in source_ids {
-            let hits = store.search_symbols(
-                &candidate,
-                mode,
-                SymbolScope::Source(*id),
-                remaining + 1,
-                0,
-            )?;
-            let count = u32::try_from(hits.len()).unwrap_or(u32::MAX);
-            if count > remaining {
-                return Err(crate::error::UsageError::SessionSearchTooBroad.into());
-            }
-            remaining -= count;
-            rungs.push(hits);
-        }
-        if rungs.iter().any(|rung| !rung.is_empty()) {
-            return Ok(rungs);
-        }
-    }
-    Ok(Vec::new())
-}
-
 /// One pinned ladder attempt at a window offset: the per-source rung
 /// lists of attempt `index`, without re-running the ladder — pagination
 /// past the retrieval head must not switch match modes mid-stream.
@@ -256,7 +217,7 @@ pub fn symbol_quarantined_count(
 /// last dot-segment as a secondary exact attempt
 /// (docs/implementation/13 §M5 step 3) before the prefix modes fall
 /// through.
-fn ladder_attempts(normalized: &str) -> Vec<(SymbolMatch, String)> {
+pub(crate) fn ladder_attempts(normalized: &str) -> Vec<(SymbolMatch, String)> {
     let mut attempts: Vec<(SymbolMatch, String)> =
         vec![(SymbolMatch::Exact, normalized.to_owned())];
     if let Some((_, last)) = normalized.rsplit_once('.')

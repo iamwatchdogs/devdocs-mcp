@@ -646,3 +646,21 @@ fn the_sessionless_path_touches_no_trajectory_state() {
         .unwrap();
     assert_eq!(count, 0, "no session, no trajectory rows");
 }
+
+#[test]
+fn a_license_upgrade_makes_previously_hidden_text_available() {
+    let (dir, store, _) = routing_store(1);
+    let conn = Connection::open(dir.path().join("docs.db")).unwrap();
+    conn.execute("UPDATE sources SET license_status = 'approved_index'", [])
+        .unwrap();
+    let plan = session_plan(8, Some("license"), None);
+    let hidden = run(&store, dir.path(), "routing", &plan);
+    assert_eq!(hidden.results.len(), 1);
+    assert_eq!(hidden.results[0].snippet, "");
+    conn.execute("UPDATE sources SET license_status = 'approved_snippet'", [])
+        .unwrap();
+    let visible = run(&store, dir.path(), "routing", &plan);
+    assert_eq!(visible.results.len(), 1);
+    assert_ne!(visible.results[0].snippet, "");
+    assert_eq!(run(&store, dir.path(), "routing", &plan).results.len(), 0);
+}

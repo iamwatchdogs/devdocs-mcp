@@ -257,8 +257,10 @@ fn session_partition_and_pack(
         .iter()
         .flat_map(|(hit, _)| {
             let snippet = crate::item::served_snippet(hit);
-            let snippet_hash = (!snippet.is_empty()).then(|| devdocs_store::content_hash(&snippet));
-            std::iter::once(hit.content_hash).chain(snippet_hash)
+            (!snippet.is_empty())
+                .then(|| [hit.content_hash, devdocs_store::content_hash(&snippet)])
+                .into_iter()
+                .flatten()
         })
         .collect();
     let packed = store.with_session(session, &now_rfc3339(), &candidates, |mut seen, legacy| {
@@ -271,13 +273,11 @@ fn session_partition_and_pack(
                 let snippet = crate::item::served_snippet(hit);
                 let snippet_hash =
                     (!snippet.is_empty()).then(|| devdocs_store::content_hash(&snippet));
-                if seen.contains(&hit.content_hash)
-                    || snippet_hash.is_some_and(|hash| seen.contains(&hash))
-                {
-                    return false;
-                }
-                seen.insert(hit.content_hash);
                 if let Some(hash) = snippet_hash {
+                    if seen.contains(&hit.content_hash) || seen.contains(&hash) {
+                        return false;
+                    }
+                    seen.insert(hit.content_hash);
                     seen.insert(hash);
                 }
                 true
@@ -288,11 +288,12 @@ fn session_partition_and_pack(
             .items
             .iter()
             .map(|(hit, _)| {
-                let mut hashes = vec![hit.content_hash];
                 let snippet = crate::item::served_snippet(hit);
-                if !snippet.is_empty() {
-                    hashes.push(devdocs_store::content_hash(&snippet));
-                }
+                let hashes = if snippet.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![hit.content_hash, devdocs_store::content_hash(&snippet)]
+                };
                 (hit.chunk_id, hashes)
             })
             .collect();

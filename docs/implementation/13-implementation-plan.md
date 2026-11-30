@@ -149,7 +149,7 @@ Tests: transition table (every legal and illegal move). The revoke-then-query dr
 
 ## M8 — MCP adapter (2 days)
 
-All three steps landed on 2026-11-12. The settled shape lives in [08](08-retrieval-interfaces.md) §MCP adapter. The workspace declares rmcp 3.8.0 and the lockfile resolves 3.9.0. The reason: an exact 3.8.0 pin fails `cargo deny` on RUSTSEC-2026-0462.
+All three steps landed on 2026-11-12. The settled shape lives in [08](08-retrieval-interfaces.md) §MCP adapter. The workspace declares rmcp 3.12.0 and the lockfile resolves 3.12.0. History: the first exact 3.8.0 pin failed `cargo deny` on RUSTSEC-2026-0462, so the lock resolved 3.9.0. The 3.12.0 bump turns rmcp's default features off; chrono leaves the lock (RUSTSEC-2026-0543, unmaintained), and the 0543 deny ignore entry goes with it.
 
 1. Landed, with one extension. The shared command wiring (store open, error maps, attribution) moved into `devdocs-retrieve::wiring`, so the CLI commands and the MCP tools run the same steps. The server in `devdocs-mcp` carries the three tools, the four annotations, and the instructions text.
 2. Landed, with one extension. The identical-results gate runs on a 50-query corpus in `crates/devdocs/tests/mcp_contract.rs`. It spawns the CLI binary, so it lives in the `devdocs` crate, not in `devdocs-mcp`. The in-process protocol tests (schemas, annotations, instructions, error envelopes, the byte ceiling) live in `crates/devdocs-mcp/tests/schema.rs`.
@@ -196,7 +196,7 @@ The ticket set splits the milestone: M12a (#17) owns step 1, M12b (#20) owns ste
 | FTS5 query builder produces invalid MATCH on odd input | Medium | Low | Property test with an escaper. Every token quoted. The monthly fuzz campaign is a recorded deferral with a trigger ([12](12-roadmap-milestones.md) §Deferred work register) |
 | reqwest DNS hook changes in a future 0.x | Low | High | The guard wraps reqwest behind one type. The connect-time re-check is independent code that works with or without the hook |
 | rust-trafilatura or dom_smoothie stalls | Low | Low | Both are interchangeable behind the extractor boundary. Htmd is the noted alternate ([10](10-dependency-audit.md)) |
-| rmcp breaking changes (3.x moved fast: 16 releases in 2026) | Medium | Medium | Caret range `3.8.0`; the deny gate refuses an exact pin on the open RUSTSEC-2026-0462 (fixed in 3.9.0). Contract tests catch behavior drift at bump time ([08](08-retrieval-interfaces.md)). rmcp folds EOF and read errors into one `ConnectionClosed`; devdocs distinguishes them in a transport wrapper that captures the stdin read error ([08](08-retrieval-interfaces.md)) |
+| rmcp breaking changes (3.x moved fast: 16 releases in 2026) | Medium | Medium | Caret range `3.12.0`; the deny gate refused an exact pin on the then-open RUSTSEC-2026-0462 (fixed in 3.9.0). Contract tests catch behavior drift at bump time ([08](08-retrieval-interfaces.md)). rmcp folds EOF and read errors into one `ConnectionClosed`; devdocs distinguishes them in a transport wrapper that captures the stdin read error ([08](08-retrieval-interfaces.md)) |
 | Golden set too small to trust the gates | Medium | High | Grow to GPT2-style sizing (300 tasks) before any external adoption claim ([14](14-benchmark-eval.md)) |
 | Solo-project bus factor | High | Medium | This guide is the bus insurance: every decision and command is written down. CI is the enforcer |
 | SQLite FTS5 edge cases on CJK or mixed-script docs | Medium | Low | unicode61 covers most. Note the limitation in README. Trigram tokenizer is a documented future option |

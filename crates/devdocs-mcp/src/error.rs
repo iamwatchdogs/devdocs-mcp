@@ -16,7 +16,7 @@ use serde_json::Value;
 
 /// The rmcp router turns a tool-argument deserialization failure into a
 /// tool-level error result whose text starts with this prefix. The
-/// constant is private in rmcp 3.9.0 (`src/handler/server/router/tool.rs`
+/// constant is private in rmcp 3.12.0 (`src/handler/server/router/tool.rs`
 /// `TOOL_ARGUMENT_DESERIALIZATION_ERROR_PREFIX`) and duplicated here; if
 /// an rmcp bump renames it, the schema test fails at the next run of
 /// `just test` (`crates/devdocs-mcp/tests/schema.rs`).
@@ -79,7 +79,7 @@ pub(crate) fn tool_error(error: &Error) -> Result<CallToolResult, ErrorData> {
 /// Builds a success result whose text content is `json` verbatim and
 /// whose structured content is the same JSON parsed.
 ///
-/// rmcp 3.8.0 marks `CallToolResult` `#[non_exhaustive]` and offers no
+/// rmcp 3.12.0 marks `CallToolResult` `#[non_exhaustive]` and offers no
 /// constructor that sets an exact text block and the structured content
 /// together: `CallToolResult::structured` serializes the value again,
 /// which reorders object keys and would break byte identity with the CLI

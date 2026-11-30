@@ -198,7 +198,7 @@ Bare `devdocs skill` installs with the default path. Install writes `SKILL.md` i
 
 ## MCP adapter
 
-Implemented with rmcp 3.8.0 (verified 2026-10-28. Official Rust SDK, used by Block goose and Apollo). Features: `server`, `transport-io` (stdio), `macros`, `schemars`. The lockfile resolves 3.9.0. The reason: an exact `3.8.0` pin fails `cargo deny` on RUSTSEC-2026-0462, unbounded HTTP response buffering in the Streamable HTTP clients. Three tools, not more (research: architecture.md §L4):
+Implemented with rmcp 3.12.0 (verified 2026-11-29. Official Rust SDK, used by Block goose and Apollo). Features: `server`, `transport-io` (stdio), `macros`, `schemars`; default features stay off. The lockfile resolves 3.12.0. History: the first exact `3.8.0` pin failed `cargo deny` on RUSTSEC-2026-0462, unbounded HTTP response buffering in the Streamable HTTP clients, so the lock resolved 3.9.0. rmcp 3.12 made chrono an optional feature but left it on by default. chrono is unmaintained (RUSTSEC-2026-0543), so the pin turns default features off, chrono leaves the lock, and the 0543 deny ignore entry goes. rmcp 3.12 moved its internal time uses to jiff; the wire output does not change. Three tools, not more (research: architecture.md §L4):
 
 | Tool | Parameters | Returns |
 |---|---|---|

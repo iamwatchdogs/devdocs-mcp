@@ -55,8 +55,9 @@ async fn connect(env: &Env) -> RunningService<RoleClient, ()> {
         let running = server.serve(server_transport).await.expect("server start");
         running.waiting().await.expect("server loop");
     });
-    // The unit type implements `ClientHandler` in rmcp 3.8.0, so the
-    // default client behavior needs no custom handler type.
+    // The unit type implements `ClientHandler`, so the default client
+    // behavior needs no custom handler type (the workspace declares
+    // rmcp 3.12.0, the lockfile resolves 3.12.0 — docs/implementation/08).
     ().serve(client_transport).await.expect("client start")
 }
 

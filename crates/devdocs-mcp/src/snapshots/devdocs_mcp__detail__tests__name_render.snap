@@ -6,12 +6,18 @@ expression: "serde_json::from_str::<serde_json::Value>(&json).unwrap()"
   "next_cursor": "12",
   "results": [
     {
+      "adapter": "llms_txt",
+      "extractor": "segment",
+      "fetched_at": "2026-01-01T00:00:00Z",
       "ref": "docs://next.js/v16.2.9/proxy",
       "served_version": "16.2.9",
       "title": "Proxy",
       "version_status": "verified"
     },
     {
+      "adapter": "llms_txt",
+      "extractor": "segment",
+      "fetched_at": "2026-01-01T00:00:00Z",
       "ref": "docs://next.js/v16.2.9/routing",
       "served_version": "16.2.9",
       "title": "Proxy",

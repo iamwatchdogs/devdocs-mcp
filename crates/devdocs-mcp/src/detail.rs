@@ -152,7 +152,7 @@ impl SummaryEnvelope {
     }
 }
 
-/// The `name` projection of one result item: only the identity fields.
+/// The `name` projection of one result item: identity and provenance.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct NameItem {
     /// The document ref, for example `docs://next.js/v16.2.9/proxy#rewrite`.
@@ -164,6 +164,12 @@ pub(crate) struct NameItem {
     pub served_version: String,
     /// The version status of the served result.
     pub version_status: VersionStatus,
+    /// The time the source content was fetched.
+    pub fetched_at: String,
+    /// The ingest adapter kind that produced the source.
+    pub adapter: String,
+    /// The extractor that produced the chunk text.
+    pub extractor: String,
 }
 
 impl NameItem {
@@ -175,12 +181,15 @@ impl NameItem {
             title: item.title.clone(),
             served_version: item.served_version.clone(),
             version_status: item.version_status,
+            fetched_at: item.fetched_at.clone(),
+            adapter: item.adapter.clone(),
+            extractor: item.extractor.clone(),
         }
     }
 }
 
 /// The `name` projection of the result envelope: the envelope-level
-/// fields stay, each item keeps only its identity fields.
+/// fields stay, each item keeps its identity and provenance.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct NameEnvelope {
     /// The projected results, in fusion order.
@@ -322,14 +331,20 @@ mod tests {
         assert!(!summary.results[1].code_caution);
     }
 
-    /// The `name` level keeps only the identity fields per item; the
+    /// The `name` level keeps identity and provenance per item; the
     /// envelope-level fields stay.
     #[test]
-    fn name_keeps_identity_fields_only() {
+    fn name_keeps_identity_and_provenance() {
         let envelope = sample_envelope();
         let json = Detail::Name.render(&envelope).unwrap();
         assert!(json.contains("\"ref\""), "json: {json}");
         assert!(!json.contains("\"snippet\""), "json: {json}");
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for item in value["results"].as_array().unwrap() {
+            assert_eq!(item["fetched_at"], "2026-01-01T00:00:00Z");
+            assert_eq!(item["adapter"], "llms_txt");
+            assert_eq!(item["extractor"], "segment");
+        }
         insta::assert_json_snapshot!(
             "name_render",
             serde_json::from_str::<serde_json::Value>(&json).unwrap()

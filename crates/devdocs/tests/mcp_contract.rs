@@ -302,7 +302,7 @@ impl Gate {
 
     /// The detail comparison, shape-only (the CLI has no `--detail`
     /// flag): the projection text snapshots, and the projected field
-    /// sets hold — `name` keeps the identity fields only, `summary`
+    /// sets hold — `name` keeps identity and provenance, `summary`
     /// drops `examples` only.
     async fn compare_detail(&self, entry: &CorpusQuery) {
         let label = format!("detail[{}]", entry.detail.expect("a detail entry"));
@@ -317,7 +317,8 @@ impl Gate {
         match entry.detail.expect("a detail entry") {
             "name" => {
                 insta::assert_json_snapshot!("detail_name_search", value, {
-                    ".served_at" => "<served_at>"
+                    ".served_at" => "<served_at>",
+                    ".results[].fetched_at" => "<fetched_at>"
                 });
                 let mut keys = sorted_keys(&value);
                 assert_eq!(
@@ -328,8 +329,16 @@ impl Gate {
                     keys = sorted_keys(item);
                     assert_eq!(
                         keys,
-                        vec!["ref", "served_version", "title", "version_status"],
-                        "{label}: the name projection keeps the identity fields only"
+                        vec![
+                            "adapter",
+                            "extractor",
+                            "fetched_at",
+                            "ref",
+                            "served_version",
+                            "title",
+                            "version_status"
+                        ],
+                        "{label}: the name projection keeps identity and provenance"
                     );
                 }
             }

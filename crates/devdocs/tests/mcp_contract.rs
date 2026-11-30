@@ -794,6 +794,13 @@ async fn legacy_session_errors_on_cli_and_mcp() {
     let mcp = gate.mcp_call(&entry).await;
     assert_eq!(mcp.is_error, Some(true));
     assert!(mcp_text(&mcp).contains("use a new session ID"));
+    let name_entry = CorpusQuery {
+        detail: Some("name"),
+        ..entry.clone()
+    };
+    let name_result = gate.mcp_call(&name_entry).await;
+    assert_eq!(name_result.is_error, Some(true));
+    assert!(mcp_text(&name_result).contains("use a new session ID"));
     let args = gate.cli_args(&entry);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let (code, _, stderr) = gate.cli(&refs);
@@ -835,4 +842,32 @@ async fn summary_then_full_does_not_repeat_session_content() {
         summary_result["results"][0]["snippet"],
         full_result["results"][0]["snippet"]
     );
+}
+
+/// Name-only results respect content already served in the same session.
+#[tokio::test]
+async fn full_then_name_respects_session_history() {
+    let gate = Gate::contract().await;
+    let base = CORPUS
+        .iter()
+        .find(|e| is_plain(e) && e.query == "first widget project")
+        .unwrap();
+    let full = CorpusQuery {
+        query: "widget",
+        detail: Some("full"),
+        max_tokens: Some(30),
+        session: Some("full-name"),
+        ..base.clone()
+    };
+    let name = CorpusQuery {
+        detail: Some("name"),
+        ..full.clone()
+    };
+    let first = gate.mcp_call(&full).await;
+    let second = gate.mcp_call(&name).await;
+    assert_eq!(first.is_error, Some(false));
+    assert_eq!(second.is_error, Some(false));
+    let first: Value = serde_json::from_str(mcp_text(&first)).unwrap();
+    let second: Value = serde_json::from_str(mcp_text(&second)).unwrap();
+    assert_ne!(result_refs(&first), result_refs(&second));
 }

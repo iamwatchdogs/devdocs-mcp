@@ -22,6 +22,7 @@ use crate::matchexpr::rung_match_expr;
 use crate::resolver::{ProjectContext, Query, resolve};
 use crate::rung::{
     Scope, fts_rung, symbol_quarantined_count, symbol_rung, symbol_rungs, symbol_rungs_attempt,
+    symbol_rungs_bounded,
 };
 use crate::version::{Version, is_migration_query, pick};
 
@@ -42,6 +43,8 @@ pub struct Plan {
     /// open/verify, and symbol paths — reads and writes no trajectory
     /// state at all.
     pub session: Option<String>,
+    /// Whether returned content is recorded in the session.
+    pub record_session: bool,
 }
 
 impl Plan {
@@ -55,6 +58,7 @@ impl Plan {
             rrf_k: crate::fusion::RRF_K_DEFAULT,
             cursor: None,
             session: None,
+            record_session: true,
         }
     }
 }
@@ -141,7 +145,7 @@ pub fn search_with_context(
 // A session search either evaluates every candidate or reports that the
 // query is too broad; partial fusion would produce an incorrect rank order.
 const SESSION_CANDIDATE_BUDGET: u32 = 1024;
-const SESSION_SOURCE_LIMIT: usize = 128;
+const SESSION_SOURCE_LIMIT: usize = 1024;
 
 /// The search pipeline through fusion, cursor resume, and the budget pack,
 /// returning the packed hits instead of the envelope — callers that grade
@@ -164,18 +168,23 @@ pub fn search_packed(
     }
     let served = version_pick(store, &resolved)?;
     let headroom = if plan.session.is_some() {
-        let source_count = served
+        if served
             .as_ref()
-            .map_or(1, |pinned| pinned.source_ids.len().max(1));
-        if source_count > SESSION_SOURCE_LIMIT {
+            .is_some_and(|pinned| pinned.source_ids.len() > SESSION_SOURCE_LIMIT)
+        {
             return Err(UsageError::SessionSearchTooBroad.into());
         }
-        let rung_count = u32::try_from(source_count + 2).unwrap_or(u32::MAX);
-        SESSION_CANDIDATE_BUDGET / rung_count
+        SESSION_CANDIDATE_BUDGET + 1
     } else {
         plan.limit.saturating_mul(4).max(1)
     };
     let mut rung_hits: Vec<Vec<Hit>> = match &served {
+        Some(pinned) if plan.session.is_some() => symbol_rungs_bounded(
+            store,
+            &query.text,
+            &pinned.source_ids,
+            SESSION_CANDIDATE_BUDGET,
+        )?,
         Some(pinned) => symbol_rungs(store, &query.text, &pinned.source_ids, headroom, 0)?.0,
         None => vec![symbol_rung(
             store,
@@ -287,7 +296,14 @@ fn session_partition_and_pack(
                 (hit.chunk_id, hashes)
             })
             .collect();
-        (Ok(packed), selected)
+        (
+            Ok(packed),
+            if plan.record_session {
+                selected
+            } else {
+                Vec::new()
+            },
+        )
     })?;
     packed.map_err(Into::into)
 }

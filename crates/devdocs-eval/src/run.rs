@@ -265,6 +265,7 @@ fn resolve_plan(config: &Path) -> Result<Plan, EvalError> {
         rrf_k: resolved.search.rrf_k,
         cursor: None,
         session: None,
+        record_session: true,
     })
 }
 

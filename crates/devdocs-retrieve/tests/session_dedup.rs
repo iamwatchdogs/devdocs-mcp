@@ -441,7 +441,7 @@ fn a_legacy_session_requires_a_new_session_id() {
 /// Broad session searches fail explicitly without recording partial results.
 #[test]
 fn a_broad_session_query_returns_an_actionable_error() {
-    let (dir, store, _) = routing_store(350);
+    let (dir, store, _) = routing_store(1025);
     let error = search(
         &store,
         &Query::new("routing", None, None),
@@ -457,6 +457,60 @@ fn a_broad_session_query_returns_an_actionable_error() {
             .len(),
         1
     );
+}
+
+/// A query at the candidate budget remains valid.
+#[test]
+fn a_session_query_at_the_candidate_budget_succeeds() {
+    let (dir, store, _) = routing_store(1024);
+    let page = run(
+        &store,
+        dir.path(),
+        "routing",
+        &session_plan(1, Some("boundary"), None),
+    );
+    assert_eq!(page.results.len(), 1);
+    assert!(page.truncated);
+}
+
+/// Sources without matching symbols do not consume the candidate budget.
+#[test]
+fn many_sources_do_not_reduce_the_budget_for_matching_results() {
+    let (dir, store, _) = routing_store(0);
+    let conn = Connection::open(dir.path().join("docs.db")).unwrap();
+    for index in 0..128 {
+        conn.execute("INSERT INTO sources(library, version, kind, origin_url, license_status, fetched_at, active) VALUES ('acme', '1.0.0', 'llms_txt', ?1, 'approved_snippet', '2026-01-01T00:00:00Z', 1)", [format!("https://example.test/source-{index}")]).unwrap();
+    }
+    let source: i64 = conn
+        .query_row("SELECT min(source_id) FROM sources", [], |row| row.get(0))
+        .unwrap();
+    for index in 0..8 {
+        let text = format!("routing {index} unique documentation");
+        let id = devdocs_testkit::seed_chunk(
+            &conn,
+            source,
+            index,
+            &format!("[\"Part {index}\"]"),
+            None,
+            &text,
+        )
+        .unwrap();
+        let hash = devdocs_store::content_hash(&text);
+        conn.execute(
+            "UPDATE chunks SET content_hash = ?1 WHERE chunk_id = ?2",
+            rusqlite::params![&hash[..], id],
+        )
+        .unwrap();
+    }
+    let result = search(
+        &store,
+        &Query::new("routing", Some("acme"), None),
+        dir.path(),
+        &session_plan(1, Some("many-sources"), None),
+    )
+    .unwrap();
+    assert_eq!(result.results.len(), 1);
+    assert!(result.truncated);
 }
 
 /// Cursor and session compose: `--cursor` cuts the fused list first, so

@@ -70,6 +70,7 @@ pub fn run_search(
         rrf_k: config.search.rrf_k,
         cursor,
         session: session.map(str::to_owned),
+        record_session: true,
     };
     let query = devdocs_retrieve::Query::new(query, library, version);
     let project = project_dir()?;
@@ -132,6 +133,7 @@ pub fn run_symbol(
         rrf_k: config.search.rrf_k,
         cursor,
         session: None,
+        record_session: true,
     };
     let mut envelope = devdocs_retrieve::serve::symbol(&store, library, version, symbol, &plan)
         .map_err(wiring::map_retrieve_error)?;

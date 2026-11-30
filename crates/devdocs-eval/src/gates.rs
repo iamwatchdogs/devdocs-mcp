@@ -118,7 +118,24 @@ fn fraction_gate(
 /// The −49% failure-rate delta the protocol fixes; never widened
 /// (docs/implementation/14 §Gate table, docs/implementation/14 §Regression
 /// gate).
-const FAILURE_DELTA: f64 = -0.49;
+const FAILURE_REMAINDER_PERCENT: u128 = 51;
+const PERCENT_SCALE: u128 = 100;
+
+/// Compares exact fractions without rounding the threshold boundary.
+fn exact_failure_pass(fresh: Fraction, baseline: (u128, u128)) -> Option<bool> {
+    if baseline.1 == 0 || baseline.0 > baseline.1 || fresh.hits > fresh.total {
+        return None;
+    }
+    let fresh_hits = u128::try_from(fresh.hits).ok()?;
+    let fresh_total = u128::try_from(fresh.total).ok()?;
+    let left = fresh_hits
+        .checked_mul(baseline.1)?
+        .checked_mul(PERCENT_SCALE)?;
+    let right = fresh_total
+        .checked_mul(baseline.0)?
+        .checked_mul(FAILURE_REMAINDER_PERCENT)?;
+    Some(left <= right)
+}
 
 /// Builds the Retrieval-failures gate row (docs/implementation/14 §Gate
 /// table). The baseline is the rate a tracked gate report records:
@@ -171,10 +188,13 @@ fn failure_gate(fresh: Fraction, baseline: Option<&BaselineFailureRate>) -> Gate
                 if delta < 0.0 { "\u{2212}" } else { "+" },
                 (delta * 100.0).abs(),
             ),
-            if delta <= FAILURE_DELTA {
-                GateStatus::Pass
-            } else {
-                GateStatus::Fail
+            match baseline
+                .ratio
+                .and_then(|ratio| exact_failure_pass(fresh, ratio))
+            {
+                Some(true) => GateStatus::Pass,
+                Some(false) => GateStatus::Fail,
+                None => GateStatus::Inconclusive,
             },
         )
     };
@@ -220,7 +240,7 @@ mod tests {
     // Tests use unwrap/expect for setup and asserts; a panic fails the test (tracked in #87).
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{FAILURE_DELTA, GateStatus, all_pass, evaluate};
+    use super::{FAILURE_REMAINDER_PERCENT, GateStatus, all_pass, evaluate};
     use crate::baseline::BaselineFailureRate;
     use crate::metrics::SuiteMetrics;
 
@@ -330,7 +350,10 @@ mod tests {
     #[test]
     fn a_zero_baseline_leaves_a_clean_fresh_run_inconclusive() {
         let m = metrics((1, 1), (1, 1), (0, 48), (1, 1));
-        let baseline = BaselineFailureRate { rate: 0.0 };
+        let baseline = BaselineFailureRate {
+            rate: 0.0,
+            ratio: Some((0, 1)),
+        };
         let gate = gate(&m, baseline);
         assert_eq!(gate.status, GateStatus::Inconclusive);
         assert_eq!(
@@ -350,7 +373,10 @@ mod tests {
     #[test]
     fn a_zero_baseline_fails_any_fresh_failure() {
         let m = metrics((1, 1), (1, 1), (1, 48), (1, 1));
-        let baseline = BaselineFailureRate { rate: 0.0 };
+        let baseline = BaselineFailureRate {
+            rate: 0.0,
+            ratio: Some((0, 1)),
+        };
         let gate = gate(&m, baseline);
         assert_eq!(gate.status, GateStatus::Fail);
     }
@@ -359,18 +385,46 @@ mod tests {
     /// (−50%) passes; a −40% delta fails.
     #[test]
     fn a_positive_baseline_judges_the_relative_delta() {
-        let baseline = BaselineFailureRate { rate: 0.100 };
+        let baseline = BaselineFailureRate {
+            rate: 0.100,
+            ratio: Some((1, 10)),
+        };
         let better = metrics((1, 1), (1, 1), (5, 100), (1, 1)); // 0.050 fresh
         assert_eq!(gate(&better, baseline).status, GateStatus::Pass);
         let worse = metrics((1, 1), (1, 1), (6, 100), (1, 1)); // 0.060 fresh
         assert_eq!(gate(&worse, baseline).status, GateStatus::Fail);
     }
 
+    #[test]
+    fn the_exact_minus_49_percent_boundary_passes_without_float_rounding() {
+        let baseline = BaselineFailureRate {
+            rate: 1.0 / 3.0,
+            ratio: Some((1, 3)),
+        };
+        let boundary = metrics((1, 1), (1, 1), (17, 100), (1, 1));
+        let above = metrics((1, 1), (1, 1), (18, 100), (1, 1));
+        assert_eq!(gate(&boundary, baseline).status, GateStatus::Pass);
+        assert_eq!(gate(&above, baseline).status, GateStatus::Fail);
+    }
+
+    #[test]
+    fn a_historical_decimal_baseline_passes_at_the_exact_boundary() {
+        let baseline = crate::baseline::parse_failure_rate(
+            "| Retrieval failures | 0.100 (historical note) | threshold |",
+        )
+        .unwrap();
+        let boundary = metrics((1, 1), (1, 1), (51, 1000), (1, 1));
+        assert_eq!(gate(&boundary, baseline).status, GateStatus::Pass);
+    }
+
     /// The measured cell of the relative-delta branch names the fresh
     /// rate, the baseline, and the delta percentage.
     #[test]
     fn the_relative_delta_measured_cell_shows_all_three_values() {
-        let baseline = BaselineFailureRate { rate: 0.100 };
+        let baseline = BaselineFailureRate {
+            rate: 0.100,
+            ratio: Some((1, 10)),
+        };
         let m = metrics((1, 1), (1, 1), (5, 100), (1, 1));
         let gate = gate(&m, baseline);
         assert_eq!(
@@ -398,7 +452,10 @@ mod tests {
     #[test]
     fn an_empty_fresh_denominator_is_inconclusive() {
         let m = metrics((1, 1), (1, 1), (0, 0), (1, 1));
-        let baseline = BaselineFailureRate { rate: 0.5 };
+        let baseline = BaselineFailureRate {
+            rate: 0.5,
+            ratio: Some((1, 2)),
+        };
         assert_eq!(gate(&m, baseline).measured, "no denominator");
         assert_eq!(gate(&m, baseline).status, GateStatus::Inconclusive);
     }
@@ -406,7 +463,7 @@ mod tests {
     /// The threshold constant is the protocol's −49% and never widens.
     #[test]
     fn the_delta_threshold_stays_at_minus_49_percent() {
-        assert_eq!(FAILURE_DELTA, -0.49);
+        assert_eq!(FAILURE_REMAINDER_PERCENT, 51);
     }
 
     /// One Retrieval-failures row for a suite and baseline.

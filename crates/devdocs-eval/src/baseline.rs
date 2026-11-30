@@ -12,6 +12,8 @@ use crate::error::EvalError;
 pub struct BaselineFailureRate {
     /// The recorded failure rate.
     pub rate: f64,
+    /// Exact fraction from counts or the historical decimal rate.
+    pub ratio: Option<(u128, u128)>,
 }
 
 /// Reads the recorded failure rate out of a rendered gate report.
@@ -61,11 +63,17 @@ fn parse_value(cell: &str) -> Option<BaselineFailureRate> {
         return None;
     }
     let Some(parenthetical) = cell.split_once('(').map(|(_, tail)| tail) else {
-        return Some(BaselineFailureRate { rate: displayed });
+        return Some(BaselineFailureRate {
+            rate: displayed,
+            ratio: decimal_ratio(cell),
+        });
     };
     let counts = parenthetical.split(')').next()?;
     if !counts.contains('/') {
-        return Some(BaselineFailureRate { rate: displayed });
+        return Some(BaselineFailureRate {
+            rate: displayed,
+            ratio: decimal_ratio(cell),
+        });
     }
     if !parenthetical.contains(')') {
         return None;
@@ -78,7 +86,30 @@ fn parse_value(cell: &str) -> Option<BaselineFailureRate> {
     }
     Some(BaselineFailureRate {
         rate: f64::from(hits) / f64::from(total),
+        ratio: Some((u128::from(hits), u128::from(total))),
     })
+}
+
+/// Converts the displayed decimal to an exact fraction when representable.
+fn decimal_ratio(cell: &str) -> Option<(u128, u128)> {
+    let number: String = cell
+        .trim_start()
+        .trim_start_matches('+')
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let (whole, fractional) = number.split_once('.').unwrap_or((&number, ""));
+    let denominator = 10_u128.checked_pow(u32::try_from(fractional.len()).ok()?)?;
+    let numerator = whole
+        .parse::<u128>()
+        .ok()?
+        .checked_mul(denominator)?
+        .checked_add(if fractional.is_empty() {
+            0
+        } else {
+            fractional.parse().ok()?
+        })?;
+    Some((numerator, denominator))
 }
 
 /// The decimal number the cell text starts with; `None` when the text
@@ -241,7 +272,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             load_failure_rate(&path).unwrap(),
-            Some(BaselineFailureRate { rate: 0.0 })
+            Some(BaselineFailureRate {
+                rate: 0.0,
+                ratio: Some((0, 48))
+            })
         );
     }
 }

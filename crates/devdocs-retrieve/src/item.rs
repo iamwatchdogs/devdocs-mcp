@@ -42,11 +42,7 @@ pub fn to_result_item(
     status: VersionStatus,
     confidence: f64,
 ) -> ResultItem {
-    let snippet = if allows_verbatim(&hit.license_status) {
-        devdocs_model::redaction::redact(&hit.snippet.clone().unwrap_or_else(|| hit.text.clone()))
-    } else {
-        String::new()
-    };
+    let snippet = served_snippet(hit);
     ResultItem {
         doc_ref: derive_ref(hit),
         title: hit.section_path.last().unwrap_or(&hit.library).clone(),
@@ -60,12 +56,24 @@ pub fn to_result_item(
         version_status: status,
         content_hash: hex(&hit.content_hash),
         license_status: hit.license_status.clone(),
+        fetched_at: hit.fetched_at.clone(),
+        adapter: hit.adapter.clone(),
+        extractor: hit.extractor.clone(),
         // Attribution joins at the command layer from the declarative
         // config (docs/implementation/07 §License gate).
         attribution: None,
         confidence,
         token_count: u64::from(hit.token_count),
         code_caution: hit.code_caution,
+    }
+}
+
+/// The exact text exposed by a search result after license and redaction gates.
+pub(crate) fn served_snippet(hit: &Hit) -> String {
+    if allows_verbatim(&hit.license_status) {
+        devdocs_model::redaction::redact(hit.snippet.as_deref().unwrap_or(&hit.text))
+    } else {
+        String::new()
     }
 }
 

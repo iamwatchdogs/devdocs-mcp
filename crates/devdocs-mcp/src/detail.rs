@@ -72,6 +72,15 @@ pub(crate) struct SummaryItem {
     pub content_hash: String,
     /// The license status of the source.
     pub license_status: String,
+    /// The RFC 3339 time the source content was fetched
+    /// (`sources.fetched_at`). Always present, like the full item.
+    pub fetched_at: String,
+    /// The ingest adapter kind that produced the source
+    /// (`sources.kind`). Always present, like the full item.
+    pub adapter: String,
+    /// The extractor that produced the chunk text, recorded at ingest
+    /// (`chunks.extractor`). Always present, like the full item.
+    pub extractor: String,
     /// The attribution line the source's license requires, when one is
     /// recorded (docs/implementation/07 §License gate). Absent from the
     /// JSON when no attribution applies.
@@ -104,6 +113,9 @@ impl SummaryItem {
             version_status: item.version_status,
             content_hash: item.content_hash.clone(),
             license_status: item.license_status.clone(),
+            fetched_at: item.fetched_at.clone(),
+            adapter: item.adapter.clone(),
+            extractor: item.extractor.clone(),
             attribution: item.attribution.clone(),
             confidence: item.confidence,
             token_count: item.token_count,
@@ -140,7 +152,7 @@ impl SummaryEnvelope {
     }
 }
 
-/// The `name` projection of one result item: only the identity fields.
+/// The `name` projection of one result item: identity and provenance.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct NameItem {
     /// The document ref, for example `docs://next.js/v16.2.9/proxy#rewrite`.
@@ -152,6 +164,12 @@ pub(crate) struct NameItem {
     pub served_version: String,
     /// The version status of the served result.
     pub version_status: VersionStatus,
+    /// The time the source content was fetched.
+    pub fetched_at: String,
+    /// The ingest adapter kind that produced the source.
+    pub adapter: String,
+    /// The extractor that produced the chunk text.
+    pub extractor: String,
 }
 
 impl NameItem {
@@ -163,12 +181,15 @@ impl NameItem {
             title: item.title.clone(),
             served_version: item.served_version.clone(),
             version_status: item.version_status,
+            fetched_at: item.fetched_at.clone(),
+            adapter: item.adapter.clone(),
+            extractor: item.extractor.clone(),
         }
     }
 }
 
 /// The `name` projection of the result envelope: the envelope-level
-/// fields stay, each item keeps only its identity fields.
+/// fields stay, each item keeps its identity and provenance.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct NameEnvelope {
     /// The projected results, in fusion order.
@@ -235,6 +256,9 @@ mod tests {
             version_status: VersionStatus::Verified,
             content_hash: String::from("deadbeef"),
             license_status: String::from("approved_index"),
+            fetched_at: String::from("2026-01-01T00:00:00Z"),
+            adapter: String::from("llms_txt"),
+            extractor: String::from("segment"),
             attribution: Some(String::from("© Vercel")),
             confidence: 0.75,
             token_count: 42,
@@ -307,14 +331,20 @@ mod tests {
         assert!(!summary.results[1].code_caution);
     }
 
-    /// The `name` level keeps only the identity fields per item; the
+    /// The `name` level keeps identity and provenance per item; the
     /// envelope-level fields stay.
     #[test]
-    fn name_keeps_identity_fields_only() {
+    fn name_keeps_identity_and_provenance() {
         let envelope = sample_envelope();
         let json = Detail::Name.render(&envelope).unwrap();
         assert!(json.contains("\"ref\""), "json: {json}");
         assert!(!json.contains("\"snippet\""), "json: {json}");
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for item in value["results"].as_array().unwrap() {
+            assert_eq!(item["fetched_at"], "2026-01-01T00:00:00Z");
+            assert_eq!(item["adapter"], "llms_txt");
+            assert_eq!(item["extractor"], "segment");
+        }
         insta::assert_json_snapshot!(
             "name_render",
             serde_json::from_str::<serde_json::Value>(&json).unwrap()

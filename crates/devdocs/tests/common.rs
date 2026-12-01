@@ -344,6 +344,21 @@ pub fn indexed_doc(env: &Env, config: &Path) -> ResultItem {
     envelope.results.into_iter().next().expect("one result")
 }
 
+/// The `ref` values of one result envelope, in served order.
+pub fn result_refs(envelope: &Value) -> Vec<String> {
+    envelope["results"]
+        .as_array()
+        .expect("the results array")
+        .iter()
+        .map(|item| {
+            item["ref"]
+                .as_str()
+                .expect("an item carries its ref")
+                .to_owned()
+        })
+        .collect()
+}
+
 /// The bytes of one run, with the `served_at` entry cut at the string
 /// level — the wall-clock field is the only run-varying value in the
 /// envelope. The entry and the comma before it go, so the rest stays

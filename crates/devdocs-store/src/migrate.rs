@@ -67,6 +67,33 @@ const MIGRATIONS: &[EmbeddedMigration] = &[
         )),
         destructive: false,
     },
+    EmbeddedMigration {
+        version: 6,
+        name: "0006_chunk_extractor",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/migrations/0006_chunk_extractor.sql"
+        )),
+        destructive: false,
+    },
+    EmbeddedMigration {
+        version: 7,
+        name: "0007_session_hashes",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/migrations/0007_session_hashes.sql"
+        )),
+        destructive: false,
+    },
+    EmbeddedMigration {
+        version: 8,
+        name: "0008_search_revision",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/migrations/0008_search_revision.sql"
+        )),
+        destructive: false,
+    },
 ];
 
 /// How many migrations ship with the store, in application order.
@@ -300,9 +327,9 @@ mod tests {
         assert_eq!(applied.len(), 1);
     }
 
-    /// The shipped run ends at `user_version` 5, adds the `chunks.page_url`
-    /// column and the quarantine flags, and re-running on the migrated
-    /// database applies nothing.
+    /// The shipped run ends at `user_version` 7, adds the `chunks.page_url`
+    /// column, the quarantine flags, and the chunk extractor, and
+    /// re-running on the migrated database applies nothing.
     #[test]
     fn shipped_migrations_land_the_page_url_column() {
         let dir = tempfile::tempdir().unwrap();
@@ -314,7 +341,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 8);
 
         let page_url: i64 = conn
             .query_row(
@@ -333,6 +360,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(quarantined, 1, "chunks.quarantined must exist after 0005");
+
+        let extractor: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('chunks') WHERE name = 'extractor'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(extractor, 1, "chunks.extractor must exist after 0006");
 
         let rerun = apply_all(&mut conn, super::MIGRATIONS, MigrateOptions::default()).unwrap();
         assert!(

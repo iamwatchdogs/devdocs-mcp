@@ -61,6 +61,31 @@ pub fn run_search(
     version: Option<&str>,
     limit: Option<u32>,
     cursor: Option<u64>,
+    session: Option<&str>,
+) -> Result<ResultEnvelope, Error> {
+    run_search_with_mode(
+        config,
+        query,
+        library,
+        version,
+        limit,
+        cursor,
+        session.map(|id| (id, true)),
+    )
+}
+
+/// Runs a search with the session recording policy for the output mode.
+///
+/// # Errors
+/// Returns the same errors as [`run_search`].
+pub(crate) fn run_search_with_mode(
+    config: &Config,
+    query: &str,
+    library: Option<&str>,
+    version: Option<&str>,
+    limit: Option<u32>,
+    cursor: Option<u64>,
+    session: Option<(&str, bool)>,
 ) -> Result<ResultEnvelope, Error> {
     let store = wiring::open_store(config, false)?;
     let plan = devdocs_retrieve::Plan {
@@ -68,6 +93,8 @@ pub fn run_search(
         max_tokens: config.search.max_tokens_default,
         rrf_k: config.search.rrf_k,
         cursor,
+        session: session.map(|(id, _)| id.to_owned()),
+        record_session: session.is_some_and(|(_, record)| record),
     };
     let query = devdocs_retrieve::Query::new(query, library, version);
     let project = project_dir()?;
@@ -129,6 +156,8 @@ pub fn run_symbol(
         max_tokens: config.search.max_tokens_default,
         rrf_k: config.search.rrf_k,
         cursor,
+        session: None,
+        record_session: true,
     };
     let mut envelope = devdocs_retrieve::serve::symbol(&store, library, version, symbol, &plan)
         .map_err(wiring::map_retrieve_error)?;
@@ -857,6 +886,7 @@ pub fn run_eval_run(
     runs_dir: Option<&std::path::Path>,
     devdocs_bin: Option<&std::path::Path>,
     config: Option<&std::path::Path>,
+    baseline_report: Option<&std::path::Path>,
 ) -> Result<devdocs_eval::run::RunOutcome, Error> {
     let options = devdocs_eval::run::RunOptions {
         suite: suite.to_owned(),
@@ -865,6 +895,7 @@ pub fn run_eval_run(
         runs_dir: runs_dir.map(std::path::Path::to_path_buf),
         devdocs_bin: devdocs_bin.map(std::path::Path::to_path_buf),
         config: config.map(std::path::Path::to_path_buf),
+        baseline_report: baseline_report.map(std::path::Path::to_path_buf),
     };
     devdocs_eval::run::run(&options).map_err(|e| map_eval_error(&e))
 }

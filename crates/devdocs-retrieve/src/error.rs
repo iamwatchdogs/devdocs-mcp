@@ -32,6 +32,9 @@ pub enum UsageError {
     /// it at the flag edge.
     #[error("cursor {0} is not in this query's fusion order")]
     UnknownCursor(String),
+    /// A migrated session has incomplete content history.
+    #[error("this session predates content tracking; use a new session ID")]
+    LegacySession,
 }
 
 impl From<MissReason> for RetrieveError {

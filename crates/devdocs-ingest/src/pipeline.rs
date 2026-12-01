@@ -1,5 +1,5 @@
 //! The M3a ingest pipeline: license gate → fetch → parse → segment →
-//! publish (docs/implementation/07 §Pipeline stages).
+//! publish.
 //!
 //! The slice ingests an llms.txt index plus its linked markdown pages
 //! (`.md` paths); non-markdown links are skipped with a warning and a
@@ -726,6 +726,11 @@ impl<'a> IngestJob<'a> {
                     review_flagged,
                     rule_names,
                     code_caution: report.code_caution,
+                    // Both adapters (llms_txt and git) segment through the
+                    // one shared segmenter, so 'segment' is the recorded
+                    // extractor (docs/implementation/07 §Segmentation
+                    // algorithm).
+                    extractor: String::from("segment"),
                 });
             }
             run.events.pages += 1;

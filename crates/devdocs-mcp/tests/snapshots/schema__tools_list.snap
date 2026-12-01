@@ -1,6 +1,5 @@
 ---
 source: crates/devdocs-mcp/tests/schema.rs
-assertion_line: 123
 expression: value
 ---
 {
@@ -40,7 +39,7 @@ expression: value
     {
       "annotations": {
         "destructiveHint": false,
-        "idempotentHint": true,
+        "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
@@ -100,6 +99,13 @@ expression: value
           "query": {
             "description": "One concept per query.",
             "type": "string"
+          },
+          "session": {
+            "description": "The session id the query serves under: already-served chunks\ndown-rank behind unserved ones within that session. The id stays\nlocal and never appears in logs.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "version": {
             "description": "The version to pin the query to, when known.",

@@ -6,10 +6,13 @@ expression: envelope
   "next_cursor": null,
   "results": [
     {
+      "adapter": "llms_txt",
       "attribution": "© Acme Corp documentation",
       "confidence": "<confidence>",
       "content_hash": "fb8adc6c950632386423664f080a0f983f74ebc434a5d856a0a2bd76ebf929a8",
       "examples": [],
+      "extractor": "segment",
+      "fetched_at": "<fetched_at>",
       "license_status": "approved_snippet",
       "ref": "docs://acme/v1.0/intro.md@intro",
       "requested_version": null,

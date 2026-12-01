@@ -43,8 +43,25 @@ const UNSERVED_QUARANTINE_CLAUSE: &str = "AND c.quarantined = 0";
 /// (docs/implementation/07 §Injection filter).
 const QUARANTINED_ONLY_CLAUSE: &str = "AND c.quarantined = 1";
 
+/// Scope of a paged full-text search.
+#[derive(Debug, Clone, Copy)]
+pub enum FtsScope<'a> {
+    /// Search all sources.
+    All,
+    /// Search one library.
+    Library(&'a str),
+    /// Search one source.
+    Source(i64),
+    /// Search one version.
+    Version(&'a str),
+    /// Search one library and version.
+    LibraryVersion(&'a str, &'a str),
+    /// Search the specified sources.
+    Sources(&'a [i64]),
+}
+
 /// One search or lookup result.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Hit {
     /// The chunk row (`chunks.chunk_id`).
     pub chunk_id: i64,
@@ -87,6 +104,13 @@ pub struct Hit {
     /// Whether the filter flagged the chunk for operator review; does not
     /// block the serve (docs/implementation/07 §Injection filter).
     pub review_flagged: bool,
+    /// The RFC 3339 time the source content was fetched (`sources.fetched_at`).
+    pub fetched_at: String,
+    /// The ingest adapter kind that produced the source (`sources.kind`).
+    pub adapter: String,
+    /// The extractor that produced the chunk text (`chunks.extractor`,
+    /// docs/implementation/07 §Segmentation algorithm).
+    pub extractor: String,
 }
 
 impl Hit {
@@ -129,7 +153,8 @@ pub(crate) fn section_path(
 /// The chunk and source columns both queries share, in a fixed order:
 /// `chunk_id, source_id, library, version, section_path, symbol, text,
 /// token_count, content_hash, origin_url, commit_sha, license_status,
-/// page_url, code_caution, review_flagged` at indices 0..15.
+/// page_url, code_caution, review_flagged` at indices 0..15, then
+/// `extractor, adapter, fetched_at` at indices 15..18.
 struct BaseColumns {
     chunk_id: i64,
     source_id: i64,
@@ -146,6 +171,9 @@ struct BaseColumns {
     page_url: Option<String>,
     code_caution: bool,
     review_flagged: bool,
+    extractor: String,
+    adapter: String,
+    fetched_at: String,
 }
 
 /// Reads [`BaseColumns`] from a row laid out at the shared column order.
@@ -167,6 +195,9 @@ fn base_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<BaseColumns> {
         page_url: row.get(12)?,
         code_caution: row.get(13)?,
         review_flagged: row.get(14)?,
+        extractor: row.get(15)?,
+        adapter: row.get(16)?,
+        fetched_at: row.get(17)?,
     })
 }
 
@@ -184,7 +215,7 @@ fn hash_bytes(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<[u8; 32]>
 }
 
 /// Maps an FTS row laid out at the shared column order to a [`Hit`] with
-/// its `snippet()` fragment and bm25 rank (indices 15, 16).
+/// its `snippet()` fragment and bm25 rank (indices 18, 19).
 fn fts_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
     let base = base_columns(row)?;
     Ok(Hit {
@@ -195,10 +226,10 @@ fn fts_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
         section_path: base.section_path,
         symbol: base.symbol,
         symbol_kind: None,
-        snippet: Some(row.get(15)?),
+        snippet: Some(row.get(18)?),
         text: base.text,
         token_count: base.token_count,
-        rank: Some(row.get(16)?),
+        rank: Some(row.get(19)?),
         content_hash: base.content_hash,
         source_url: base.source_url,
         source_commit: base.source_commit,
@@ -206,6 +237,9 @@ fn fts_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
         page_url: base.page_url,
         code_caution: base.code_caution,
         review_flagged: base.review_flagged,
+        fetched_at: base.fetched_at,
+        adapter: base.adapter,
+        extractor: base.extractor,
     })
 }
 
@@ -220,7 +254,7 @@ fn plain_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
         version: base.version,
         section_path: base.section_path,
         symbol: base.symbol,
-        symbol_kind: row.get(15)?,
+        symbol_kind: row.get(18)?,
         snippet: None,
         text: base.text,
         token_count: base.token_count,
@@ -232,6 +266,9 @@ fn plain_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
         page_url: base.page_url,
         code_caution: base.code_caution,
         review_flagged: base.review_flagged,
+        fetched_at: base.fetched_at,
+        adapter: base.adapter,
+        extractor: base.extractor,
     })
 }
 
@@ -240,17 +277,19 @@ fn plain_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
 /// `source_id`, `library`, `version`, `section_path`, the symbol slot,
 /// `text`, `token_count`, `content_hash`, `origin_url`, `commit_sha`,
 /// `license_status`, `page_url`, `code_caution`, `review_flagged` at
-/// indices 0..15. Each query appends its query-specific suffix columns
-/// behind them. The `$symbol` slot is the only difference between
-/// [`BASE_COLUMNS`] and [`SYMBOL_BASE_COLUMNS`], so a column added to one
-/// list cannot silently miss the other.
+/// indices 0..15, then `extractor`, the source `kind` as `adapter`, and
+/// `fetched_at` at indices 15..18. Each query appends its query-specific
+/// suffix columns behind them. The `$symbol` slot is the only difference
+/// between [`BASE_COLUMNS`] and [`SYMBOL_BASE_COLUMNS`], so a column
+/// added to one list cannot silently miss the other.
 macro_rules! base_columns {
     ($symbol:literal) => {
         concat!(
             "c.chunk_id, c.source_id, s.library, s.version, c.section_path, ",
             $symbol,
             "c.text, c.token_count, c.content_hash, s.origin_url, s.commit_sha, \
-             s.license_status, c.page_url, c.code_caution, c.review_flagged"
+             s.license_status, c.page_url, c.code_caution, c.review_flagged, \
+             c.extractor, s.kind AS adapter, s.fetched_at"
         )
     };
 }
@@ -265,7 +304,7 @@ const BASE_COLUMNS: &str = base_columns!("c.symbol, ");
 const SYMBOL_BASE_COLUMNS: &str = base_columns!("sym.symbol, ");
 
 /// The FTS suffix columns behind [`BASE_COLUMNS`]: the `snippet()` fragment
-/// at index 15 and the bm25 rank at index 16, with the documented weights.
+/// at index 18 and the bm25 rank at index 19, with the documented weights.
 const FTS_COLUMNS: &str = "snippet(chunks_fts, 1, '<mark>', '</mark>', '…', 16), \
      bm25(chunks_fts, 5.0, 1.0)";
 
@@ -437,6 +476,27 @@ impl Store {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Hit>, StoreError> {
+        let mut hits = Vec::new();
+        self.visit_symbols(symbol, mode, scope, limit, offset, |hit, _| {
+            hits.push(hit);
+            Ok(())
+        })?;
+        Ok(hits)
+    }
+
+    /// Streams symbol matches in stable rank order.
+    ///
+    /// # Errors
+    /// Returns a store error if the query or visitor fails.
+    pub fn visit_symbols(
+        &self,
+        symbol: &str,
+        mode: SymbolMatch,
+        scope: SymbolScope,
+        limit: u32,
+        offset: u32,
+        mut visit: impl FnMut(Hit, u32) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         // `?1` is always the raw identifier (equality and match quality),
         // `?2` the limit; the escaped match pattern sits at `?3` in the
         // prefix modes, the scope value takes the next index when the
@@ -478,8 +538,12 @@ impl Store {
         }
         bind.push(rusqlite::types::Value::from(i64::from(offset)));
         let rows = stmt.query_map(rusqlite::params_from_iter(bind), plain_hit)?;
-        rows.collect::<Result<Vec<Hit>, _>>()
-            .map_err(StoreError::Sql)
+        let mut rank = offset;
+        for row in rows {
+            rank = rank.saturating_add(1);
+            visit(row?, rank)?;
+        }
+        Ok(())
     }
 }
 
@@ -583,6 +647,62 @@ const LIBRARY_SQL: &str = "SELECT DISTINCT s.version FROM sources s \
      ORDER BY s.version DESC";
 
 impl Store {
+    /// Streams full-text matches in deterministic rank order.
+    ///
+    /// # Errors
+    /// Returns a store error if the query fails.
+    pub fn visit_fts(
+        &self,
+        match_expr: &str,
+        scope: FtsScope<'_>,
+        mut visit: impl FnMut(Hit, u32) -> Result<(), StoreError>,
+    ) -> Result<bool, StoreError> {
+        let mut bind = vec![
+            rusqlite::types::Value::from(match_expr.to_owned()),
+            rusqlite::types::Value::from(i64::from(u32::MAX)),
+        ];
+        let clause = match scope {
+            FtsScope::All => FTS_MATCH_CLAUSE.to_owned(),
+            FtsScope::Library(library) => {
+                bind.push(rusqlite::types::Value::from(library.to_owned()));
+                format!("{FTS_MATCH_CLAUSE}{FTS_LIBRARY_PREDICATE}")
+            }
+            FtsScope::Source(source) => {
+                bind.push(rusqlite::types::Value::from(source));
+                format!("{FTS_MATCH_CLAUSE}{FTS_SOURCE_PREDICATE}")
+            }
+            FtsScope::Version(version) => {
+                bind.push(rusqlite::types::Value::from(version.to_owned()));
+                format!("{FTS_MATCH_CLAUSE}{FTS_VERSION_PREDICATE}")
+            }
+            FtsScope::LibraryVersion(library, version) => {
+                bind.push(rusqlite::types::Value::from(library.to_owned()));
+                bind.push(rusqlite::types::Value::from(version.to_owned()));
+                format!("{FTS_MATCH_CLAUSE} AND s.library = ?3 COLLATE NOCASE AND s.version = ?4")
+            }
+            FtsScope::Sources(sources) => {
+                if sources.is_empty() {
+                    return Ok(false);
+                }
+                bind.extend(sources.iter().copied().map(rusqlite::types::Value::from));
+                fts_source_set_clause(sources.len())
+            }
+        };
+        let sql = fts_sql(&clause).replace(
+            "ORDER BY bm25(chunks_fts, 5.0, 1.0)",
+            "ORDER BY bm25(chunks_fts, 5.0, 1.0), c.chunk_id",
+        );
+        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind), fts_hit)?;
+        let mut rank = 0_u32;
+        for row in rows {
+            rank = rank.saturating_add(1);
+            visit(row?, rank)?;
+        }
+        Ok(rank != 0)
+    }
+
     /// Full-text search over active sources with the documented bm25
     /// weights. A source whose license state cannot serve content — a
     /// terminal refusal or the under-review state — drops out at

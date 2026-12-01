@@ -4,17 +4,20 @@ Driven by `just eval-ci` (docs/implementation/14 §Regression gate). Every
 gate row that is PASS in the committed tracked report must still be PASS in
 the fresh run report — passed explicitly (eval-ci hands over the run dir
 its `just eval` call reported) or, by fallback, the newest one under
-eval/runs/. The accepted INCONCLUSIVE row (Retrieval failures; its M4
-baseline measurement is M11 work) never fails the check, whichever way it
-reads.
+eval/runs/. The tracked Phase 2 report (2026-11-29-pilot) carries an
+INCONCLUSIVE Retrieval-failures row because its baseline is zero. A fresh
+FAIL for that row is also a regression.
 
-Usage: regression_check.py [baseline-report] [--fresh fresh-report]
+Usage:
+    python3 eval/regression_check.py [--fresh <fresh-report.md>] [baseline-report.md]
 
-Exit 0 = no regression, 1 = regression, 2 = structural error (a missing
-report or run dir, an unparseable gate table, a gate set that is not
-exactly the six expected names).
+The baseline report defaults to the tracked pilot report. Exit codes:
+0 — no gate regression; 1 — a gate row regressed against the tracked
+report; 2 — usage or structural error (a missing report, a malformed gate
+table, a table that does not carry exactly the expected gates).
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -30,7 +33,7 @@ EXPECTED_GATES = {
     "Retrieval failures",
     "Version correctness",
 }
-DEFAULT_BASELINE = Path("eval/reports/2026-11-13-pilot/report.md")
+DEFAULT_BASELINE = Path("eval/reports/2026-11-29-pilot/report.md")
 RUNS = Path("eval/runs")
 
 
@@ -88,7 +91,7 @@ def find_regressions(baseline, fresh):
             regressions.append(name)
             continue
         f_measured, f_threshold, f_status = row
-        if status == "PASS" and f_status != "PASS":
+        if (status == "PASS" and f_status != "PASS") or (status == "INCONCLUSIVE" and f_status == "FAIL"):
             print(f"REGRESSION {name}: baseline {status} {measured} (threshold {threshold}),"
                   f" fresh {f_status} {f_measured}")
             regressions.append(name)
@@ -113,6 +116,14 @@ def report_verdict(baseline_path, fresh_path):
             print(f"error: {label} gate table does not carry exactly the expected gates"
                   f" (missing={sorted(missing)}, unexpected={sorted(extra)})", file=sys.stderr)
             return 2
+
+    measured, _, status = fresh["Retrieval failures"]
+    zero_baseline = re.fullmatch(
+        r"0\.000 \(0/[1-9][0-9]*\) fresh vs 0\.000 baseline \(delta undefined\)", measured
+    )
+    if status == "INCONCLUSIVE" and not zero_baseline:
+        print("error: fresh Retrieval failures row cannot establish a regression verdict", file=sys.stderr)
+        return 2
 
     print(f"baseline: {baseline_path}")
     print(f"fresh:    {fresh_path}")

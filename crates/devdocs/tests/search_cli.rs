@@ -11,7 +11,9 @@
 
 mod common;
 
-use common::{indexed_doc, indexed_env, indexed_env_at_index, output, strip_served_at};
+use common::{
+    indexed_doc, indexed_env, indexed_env_at_index, output, result_refs, strip_served_at,
+};
 use devdocs_model::ResultEnvelope;
 use serde_json::Value;
 
@@ -35,7 +37,8 @@ fn search_snapshots_the_result_envelope() {
     let mut envelope: Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
     envelope["served_at"] = Value::String(String::from("<served_at>"));
     insta::assert_json_snapshot!("search_envelope", envelope, {
-        ".results[].confidence" => "<confidence>"
+        ".results[].confidence" => "<confidence>",
+        ".results[].fetched_at" => "<fetched_at>"
     });
 }
 
@@ -249,6 +252,10 @@ fn attribution_joins_into_the_envelope_and_the_human_open_output() {
         stdout.contains("© Acme Corp documentation"),
         "stdout: {stdout:?}"
     );
+    let item = envelope.results.first().unwrap();
+    assert!(stdout.contains(&item.fetched_at), "stdout: {stdout:?}");
+    assert!(stdout.contains(&item.adapter), "stdout: {stdout:?}");
+    assert!(stdout.contains(&item.extractor), "stdout: {stdout:?}");
 }
 
 /// Parses one JSON envelope off the stderr miss channel.
@@ -727,4 +734,84 @@ fn a_quarantined_only_match_exits_two_with_the_quarantine_hint() {
             .contains("devdocs db quarantine list"),
         "stderr: {stderr}"
     );
+}
+
+/// Session searches return distinct chunks and an empty result when exhausted.
+#[test]
+fn a_session_returns_distinct_chunks_until_exhausted() {
+    let (env, config) = indexed_env();
+    let cfg = ["--config", config.to_str().expect("config path")];
+    let args = [
+        "search",
+        "the",
+        "--session",
+        "cli-s1",
+        "--limit",
+        "1",
+        "--json",
+        cfg[0],
+        cfg[1],
+    ];
+
+    // Each page serves one chunk; pages stay distinct while unserved
+    // candidates remain, and the first repeat is the exhausted session
+    // re-serving (never a miss, never an empty pack).
+    let mut pages: Vec<Vec<String>> = Vec::new();
+    for _ in 0..8 {
+        let (code, stdout, stderr) = output(env.cmd(), &args);
+        assert_eq!(code, 0, "every page serves: {stdout:?} {stderr:?}");
+        let page: Value = serde_json::from_str(stdout.trim()).expect("the envelope parses");
+        let refs = result_refs(&page);
+        if refs.is_empty() {
+            assert_eq!(page["truncated"], false);
+            break;
+        }
+        assert_eq!(refs.len(), 1, "the limit cut the page to one: {page}");
+        assert!(!pages.contains(&refs), "a session must not repeat a page");
+        pages.push(refs);
+    }
+    assert!(
+        pages.len() >= 2,
+        "the down-rank reordered the output: {pages:?}"
+    );
+    assert!(
+        pages.len() < 8,
+        "pagination exhausted the corpus within the cap: {pages:?}"
+    );
+}
+
+#[test]
+fn human_search_shows_provenance_and_does_not_claim_unseen_text() {
+    let (env, config) = indexed_env();
+    let cfg = config.to_str().expect("config path");
+    let (code, human, stderr) = output(
+        env.cmd(),
+        &[
+            "search",
+            "client",
+            "--session",
+            "human-first",
+            "--config",
+            cfg,
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(human.contains("fetched "), "{human}");
+    assert!(human.contains("llms_txt / "), "{human}");
+    let (code, json, stderr) = output(
+        env.cmd(),
+        &[
+            "search",
+            "client",
+            "--session",
+            "human-first",
+            "--json",
+            "--config",
+            cfg,
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let envelope: ResultEnvelope = serde_json::from_str(json.trim()).unwrap();
+    assert_ne!(envelope.results.len(), 0);
+    assert_ne!(envelope.results[0].snippet, "");
 }

@@ -20,6 +20,7 @@ devdocs-model.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 sha2.workspace = true
 blake3.workspace = true
 time.workspace = true

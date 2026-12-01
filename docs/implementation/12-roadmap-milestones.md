@@ -3,7 +3,7 @@ type: guide
 title: Roadmap and Milestones
 description: The phased roadmap for devdocs with concrete milestones, scope, acceptance criteria, and effort. Each phase gate matches the research validation gates.
 tags: [devdocs, roadmap, milestones, gates]
-timestamp: 2026-11-17T11:50:00Z
+timestamp: 2026-11-30T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -39,7 +39,7 @@ Effort is in focused working days for one engineer.
 | M8 | MCP adapter | rmcp server, 3 tools, annotations, instructions, contract tests vs CLI | Identical-results gate passes on a 50-query corpus sample | 2 d |
 | M9 | Packaging | Release matrix, checksums, trusted publishing, README, CONTRIBUTING | Tag `v0.1.0`. Release artifacts smoke-tested. Publish PR merges clean | 2 d |
 | M10 | Phase 1 gate run | Golden set at 45+ questions, eval harness, full Phase 1 gate | Gate table in [14](14-benchmark-eval.md) all PASS or triaged | 3 d |
-| M11 | Quality pass | M11a (#16): injection filter v0, quarantine ops, secret redaction at ingest and at output ([09](09-security-implementation.md)). M11b (#19): session dedup, trust metadata surfacing, the −49% measurement | Filter rule tests. Quarantine release flow works. Redaction pass tests ([09](09-security-implementation.md)). Failures −49% versus the failure rate the Phase 1 gate report records, measured on the golden set | 4 d |
+| M11 | Quality pass | M11a (#16): injection filter v0, quarantine ops, secret redaction at ingest and at output ([09](09-security-implementation.md)). M11b (#19): session dedup, trust metadata surfacing, the −49% measurement | Filter rule tests. Quarantine release flow works. Redaction pass tests ([09](09-security-implementation.md)). Failures −49% versus the failure rate the Phase 1 gate report records, measured on the golden set (INCONCLUSIVE when both rates are 0.000) | 4 d |
 | M12 | Phase 3 optional | M12a (#17): the `embeddings` feature, embed at ingest, binary-quantized blobs. M12b (#20): query-side vector rung, RRF hybrid, hybrid gate. Sync (#21): explicit `devdocs sync` command, no daemon | Hybrid improves hit@3 on the golden set at p95 < 400 ms. Feature-off build unchanged. Sync skips unchanged sources by hash | 5 d |
 
 The lettered splits name the ticket set: M3a/M3b share row M3 ([13](13-implementation-plan.md) §M3), M4b is the skill companion (#22), M11a (#16) and M11b (#19) split row M11, and M12a (#17), M12b (#20), and the sync ticket (#21) split row M12.
@@ -49,6 +49,8 @@ Total to the Phase 1 gate (M0–M10): about 27 working days. Phases 2 and 3 add 
 Status note (2026-11-06): M5 is implemented. Its partial gate waits for the fixture corpus: the pilot golden set exists, the fixture DB behind it does not, so the pilot run reports placeholder zeros until the corpus lands ([14](14-benchmark-eval.md)). The ≥ 0.95 symbol-recall criterion stands.
 
 Status note (2026-11-13): M10 is implemented. The golden set holds 48 questions across 3 libraries (next.js 16.2.9, zod 4.6.7, serde 1.0.229) and seven of the 8 task types (the poisoned case is not yet in the corpus), and the fixture corpus is committed: next.js and zod recorded via llms.txt, serde via git fixture replay at recorded commit `7fc3b4c` (a checked-out tree plus a commit-sha file, not a tag checkout) ([14](14-benchmark-eval.md) §Fixture corpus). The official gate run is PASS on every Phase 1 row (symbol recall 1.0, hit@5 1.0, p95 48.9 ms, version correctness 1.0, cost $0). The Retrieval-failures row stays INCONCLUSIVE and moves to M11 with the failure-rate baseline. The Phase 1 gate report records that baseline. The version-correctness definition was fixed before the run: abstentions leave the denominator ([01](01-tech-stack-decision.md)). The tracked gate report with the demo transcripts lives at `eval/reports/2026-11-13-pilot/`.
+
+Status note (2026-11-30): the Phase 1 baseline is 0.000, so the −49% relative change is undefined. A fresh 0.000 result leaves the Retrieval-failures gate INCONCLUSIVE ([14](14-benchmark-eval.md) §Gate table).
 
 ## Definition of done
 

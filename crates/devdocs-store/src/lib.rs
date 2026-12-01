@@ -15,6 +15,8 @@ mod publish;
 mod quarantine;
 mod query;
 mod search;
+mod session;
+mod spill;
 mod store;
 
 pub use error::StoreError;
@@ -25,5 +27,7 @@ pub use migrate::{
 pub use publish::{NewChunk, Symbol};
 pub use quarantine::{QuarantineRow, QuarantineState};
 pub use query::build_match_query;
-pub use search::{Hit, SymbolMatch, SymbolScope};
+pub use search::{FtsScope, Hit, SymbolMatch, SymbolScope};
+pub use session::SessionClaim;
+pub use spill::FusionSpill;
 pub use store::{Store, StoreOptions};

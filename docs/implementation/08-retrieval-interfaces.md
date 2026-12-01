@@ -3,7 +3,7 @@ type: guide
 title: Retrieval and Interfaces (L3 + L4)
 description: The hybrid retrieval pipeline, version resolution, budget enforcement, fallback ladder, the result shape, the full CLI contract, and the MCP adapter.
 tags: [devdocs, retrieval, cli, mcp, rrf, max-tokens]
-timestamp: 2026-11-29T15:58:00Z
+timestamp: 2026-12-01T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -103,6 +103,9 @@ The unified shape for CLI JSON and MCP structured output (research: retrieval-de
     "version_status": "verified",
     "content_hash": "<hex sha256>",
     "license_status": "approved_snippet",
+    "fetched_at": "2026-10-28T00:00:00Z",
+    "adapter": "llms_txt",
+    "extractor": "segment",
     "confidence": 0.94,
     "token_count": 142,
     "code_caution": false
@@ -113,9 +116,19 @@ The unified shape for CLI JSON and MCP structured output (research: retrieval-de
 }
 ```
 
+`fetched_at` is the RFC 3339 time the source content was fetched, from `sources.fetched_at` ([06](06-data-model.md) §Schema). `adapter` names the ingest adapter kind that produced the source — the `sources.kind` value (`llms_txt`, `git`, `openapi`, or `html`). `extractor` names the extractor that produced the chunk text, recorded at ingest ([06](06-data-model.md) §Migrations, migration 0006). The three keys are always present: the columns are NOT NULL, so identical-DB output stays byte-identical (docs/implementation/08 §CLI contract).
+
 `code_caution` appears only when a filter rule annotated the chunk's code with a caution — the key is absent from the JSON when false, so identical-DB output stays byte-identical (docs/implementation/07 §Injection filter). A review-flagged chunk still serves, but its fused confidence carries the fixed × 0.5 penalty (docs/implementation/07 §Injection filter). The served snippet and page text pass through the output-side secret redaction (docs/implementation/09 §Secrets and redaction).
 
-Session dedup: with `--session <id>` (and session id in MCP calls), served chunk ids land in `session_trajectory`, and later queries in the same session down-rank already-served chunks instead of re-serving identical text (research: retrieval-design.md §3.8. The Ref measurement motivating it: −5,500 tokens average per request).
+## Session dedup
+
+With `--session <id>` (and the `session` parameter on MCP `search_docs`), the search core excludes previously served content using the session's chunk-body and rendered-snippet hashes (docs/implementation/06 §Schema). Identical content from different chunks and identical non-empty snippets are served once per session. Metadata-only hits with empty snippets can repeat: their hidden text has not been served, so its hashes are not recorded. A later license upgrade can therefore expose that text. The first eligible match retains fused order.
+
+The cursor cuts the fused order before served content is removed. The budget pack operates only on eligible candidates, so `truncated` and `next_cursor` describe content that can still be served. If all candidates were served, search returns a successful empty envelope with no cursor. Session searches stream each retrieval rung from a stable snapshot and fuse the results in a private disk-backed temporary database. The fusion database is limited to 256 MiB; if it fills, the search returns an error and records no results. SQLite can use additional temporary space to sort full-text and symbol matches.
+
+Sessions with history from before migration `0007` return a usage error because their earlier rendered snippets cannot be reconstructed. The error asks for a new session ID.
+
+The core selects results in a read snapshot, then checks the index revision and session history and records the selected page in one SQLite immediate transaction. A changed revision or session history causes a retry, so simultaneous CLI or MCP searches cannot serve the same content in one session. Both interfaces use the same core. Only packed results are recorded. Human CLI search displays metadata but does not record unseen snippet text; JSON search records the snippets it returns. Human search and open output include fetched time, adapter, and extractor for each result. A sessionless search reads and writes no trajectory state. `open`, `verify`, and `symbol` do not use sessions. Session history has no TTL or eviction in v1; session IDs never reach logs.
 
 Ref derivation: `docs://<library>/v<version>/<page>@<path>[#<fragment>]` — the page part qualifies the served page and is optional. The page is the chunk's page URL path relative to the source root (the path component of the linked page URL after the authority); a chunk without a usable page URL derives the page-less form. A chunk with an empty section path (content before the first heading), and any path segment whose heading has no ASCII alphanumerics (non-ASCII or punctuation-only text slugs to empty), gets the placeholder segment `index` in its path — `docs://<library>/v<version>/index`. A symbol that slugs to empty leaves the fragment out.
 
@@ -130,7 +143,7 @@ Commands:
 | `devdocs add <source> [--version V] [--kind K] [--fixture DIR] [--record-to DIR]` | Ingest a source through the ladder; `--fixture` replays offline (llms.txt: recorded responses, git: a materialized fixture tree, [07](07-ingest-pipeline.md) §Live-response recording and §Git adapter), `--record-to` records them |
 | `devdocs sync [library]` | Refresh stale approved sources |
 | `devdocs list [--json]` | List indexed libraries and versions |
-| `devdocs search "query" [--library L] [--version V] [--limit N] [--cursor C] [--max-tokens T] [--json]` | Hybrid search |
+| `devdocs search "query" [--library L] [--version V] [--limit N] [--cursor C] [--max-tokens T] [--session SESSION_ID] [--json]` | Hybrid search; `--session` down-ranks already-served chunks within that session (§Session dedup) |
 | `devdocs symbol <library[@version]> <symbol> [--cursor C] [--json]` | Exact symbol lookup |
 | `devdocs open <ref> [--cursor C] [--max-tokens T] [--json]` | Read one section by ref |
 | `devdocs verify <ref> [--json]` | Re-derive and compare the content hash |
@@ -157,7 +170,7 @@ Contract properties (research: architecture.md §L4, GEM §5 checklist):
 - JSON mode: `--json` prints the result envelope to stdout and nothing else. Logs always go to stderr.
 - Non-TTY auto-detection: no spinners, no colors, no tables when stdout is not a terminal. Progress goes to stderr as plain lines.
 - Bounded output everywhere: `--max-tokens` caps every read path. `--limit` caps result count (default 8).
-- Deterministic ordering: fusion order, ties by chunk id. Identical DB state gives byte-identical `--json` output. Byte-identity excludes the `served_at` wall-clock field (the comparison rule for the CLI, the MCP (#12), and the embeddings (#20) tickets).
+- Deterministic ordering: fusion order, ties by chunk id. Identical DB state gives byte-identical `--json` output. Byte-identity excludes the `served_at` wall-clock field (the comparison rule for the CLI, the MCP (#12), and the embeddings (#20) tickets). With a session id, identity is defined per identical DB **and** identical trajectory state; the sessionless rule — DB state alone — is unchanged, because a sessionless run reads and writes no trajectory state (§Session dedup).
 - Pagination: `--cursor C` resumes a truncated page — for `search` the cursor is the last served chunk id, for `open` the character offset into the chunk.
 - Exit codes 0/1/2/3/4 per [05](05-architecture.md) (usage errors remap clap's default 2 to 1).
 
@@ -189,11 +202,11 @@ Implemented with rmcp 3.12.0 (verified 2026-11-29. Official Rust SDK, used by Bl
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `search_docs` | `query` (string, required), `library?`, `version?`, `detail?` enum `name\|summary\|full`, `max_tokens?` | Result envelope |
+| `search_docs` | `query` (string, required), `library?`, `version?`, `detail?` enum `name\|summary\|full`, `max_tokens?`, `session?` (down-ranks already-served chunks within that session, §Session dedup) | Result envelope |
 | `open_doc` | `ref` (string, required. Must come from `search_docs`), `max_tokens?` | One section, bounded |
 | `verify_doc` | `ref` (string, required) | `{"valid": bool, "content_hash": "..."}` |
 
-Tool annotations (MCP spec 2026-07-28. Untrusted hints, set honestly): `readOnlyHint = false` on all three tools (a read can record the expiry transition, docs/implementation/07 §Expiry sweep), `destructiveHint = false`, `idempotentHint = true` (a repeated sweep converges), `openWorldHint = false`.
+Tool annotations (MCP spec 2026-07-28. Untrusted hints, set honestly): `readOnlyHint = false` on all three tools (a read can record the expiry transition, docs/implementation/07 §Expiry sweep), `destructiveHint = false`, `idempotentHint = false` on `search_docs` (repeated session searches can record more content) and `true` on `open_doc` and `verify_doc` (a repeated sweep converges), `openWorldHint = false`.
 
 Server instructions text (kept short, discriminative. Description quality is a measured failure source, research: retrieval-design.md §3.6):
 
@@ -205,7 +218,7 @@ Stop after 3 searches per question. verify_doc confirms a citation before you re
 
 Settled semantics:
 
-The `detail` parameter trims each item in the MCP layer. The retrieve core stays unchanged. Omitted or `full` serves the exact CLI envelope, so byte-identity applies. `summary` drops the `examples` field per item; `code_caution` stays (absent from the JSON when false, §Result envelope). `name` keeps only `ref`, `title`, `served_version`, and `version_status` per item. The envelope-level fields stay in all variants.
+The `detail` parameter trims each item in the MCP layer. The retrieve core stays unchanged. Omitted or `full` serves the exact CLI envelope, so byte-identity applies. `summary` drops the `examples` field per item; `code_caution` stays (absent from the JSON when false, §Result envelope). `name` keeps only `ref`, `title`, `served_version`, `version_status`, `fetched_at`, `adapter`, and `extractor` per item. It filters with session history and checks for legacy sessions, but does not record content because it sends no snippet. `summary` and `full` both send snippets and use the session normally. The envelope-level fields stay in all variants.
 
 Recoverable failures — a miss, a bad ref, a hash mismatch, a store error — return a tool result with `isError = true`. The text content is the exact CLI error envelope JSON, the single line the CLI prints on stderr. An unknown tool stays a JSON-RPC protocol error: the rmcp router answers `INVALID_PARAMS` before any handler runs. Malformed arguments return a tool-level error whose text is the error envelope JSON: the code is `USAGE`, the hint names the tool schema in `tools/list`, and the detail carries the rmcp deserialization message.
 
@@ -216,7 +229,7 @@ rmcp folds a clean stdin EOF and a stdin read error into the same `ServerInitial
 Gates:
 
 - The MCP path and the CLI path must produce identical results for the same query against the same DB, minus the `served_at` field, when both sides run with an empty project context. The gate runs the CLI in a clean cwd with no lockfiles; a CLI run from a directory with lockfiles can differ, because the CLI resolves versions from lockfiles (§Version resolution) and the MCP path never walks them (§MCP adapter). The gate lives in `devdocs/tests/mcp_contract.rs`: a 50-query corpus, each entry compared against the spawned CLI (research: architecture.md Phase 2 gate).
-- The tool surface stays under the 10%-of-context deferral threshold: three tools with compact schemas cost a few hundred tokens (research: interfaces.md §1). The compact `tools/list` JSON measured 2585 bytes. The schema test holds it under a 6000-byte ceiling.
+- The tool surface stays under the 10%-of-context deferral threshold: three tools with compact schemas cost a few hundred tokens (research: interfaces.md §1). The compact `tools/list` JSON measured 2800 bytes. The schema test holds it under a 6000-byte ceiling.
 
 ## Error codes
 

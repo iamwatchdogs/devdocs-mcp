@@ -116,6 +116,12 @@ pub enum Command {
         /// Resume after the last served chunk id from a truncated page.
         #[arg(long)]
         cursor: Option<u64>,
+        // The down-rank contract: docs/implementation/08 §Session dedup.
+        /// Serve under one session: already-served chunks down-rank
+        /// behind unserved ones. The id stays local and never appears
+        /// in logs.
+        #[arg(long, value_name = "SESSION_ID")]
+        session: Option<String>,
     },
     /// Exact symbol lookup.
     Symbol {
@@ -317,6 +323,11 @@ pub enum EvalOp {
         /// when absent.
         #[arg(long, value_name = "PATH")]
         devdocs_bin: Option<PathBuf>,
+        /// The tracked gate report whose recorded failure rate the
+        /// Retrieval-failures gate compares against; the Phase 1 report
+        /// under the eval root when absent.
+        #[arg(long, value_name = "PATH")]
+        baseline_report: Option<PathBuf>,
     },
 }
 
@@ -354,6 +365,7 @@ pub fn run(cli: &Cli) -> Result<(), Error> {
             version,
             limit,
             cursor,
+            session,
         } => run_search_command(
             cli,
             query,
@@ -361,6 +373,7 @@ pub fn run(cli: &Cli) -> Result<(), Error> {
             version.as_deref(),
             *limit,
             *cursor,
+            session.as_deref(),
         ),
         Command::Open { doc_ref, cursor } => run_open_command(cli, doc_ref, *cursor),
         Command::Verify { doc_ref } => run_verify_command(cli, doc_ref),
@@ -540,6 +553,7 @@ fn run_eval_command(cli: &Cli, op: &EvalOp) -> Result<(), Error> {
         golden_dir,
         runs_dir,
         devdocs_bin,
+        baseline_report,
     } = op;
     let outcome = crate::commands::run_eval_run(
         suite,
@@ -548,6 +562,7 @@ fn run_eval_command(cli: &Cli, op: &EvalOp) -> Result<(), Error> {
         runs_dir.as_deref(),
         devdocs_bin.as_deref(),
         cli.config.as_deref(),
+        baseline_report.as_deref(),
     )?;
     if cli.json {
         print_line(&serde_json::json!({
@@ -602,9 +617,18 @@ fn run_search_command(
     version: Option<&str>,
     limit: Option<u32>,
     cursor: Option<u64>,
+    session: Option<&str>,
 ) -> Result<(), Error> {
     let config = Config::load(&overrides(cli))?;
-    let envelope = crate::commands::run_search(&config, query, library, version, limit, cursor)?;
+    let envelope = crate::commands::run_search_with_mode(
+        &config,
+        query,
+        library,
+        version,
+        limit,
+        cursor,
+        session.map(|id| (id, cli.json)),
+    )?;
     if cli.json {
         print_line(&envelope)
     } else {
@@ -784,11 +808,14 @@ fn summarize_search(envelope: &devdocs_model::ResultEnvelope) -> String {
     for item in &envelope.results {
         let _ = writeln!(
             out,
-            "{}  {}  [{} · {} · {} tokens]",
+            "{}  {}  [{} · {} · fetched {} · {} / {} · {} tokens]",
             escape_control(&item.doc_ref),
             escape_control(&item.title),
             escape_control(&item.served_version),
             item.version_status,
+            escape_control(&item.fetched_at),
+            escape_control(&item.adapter),
+            escape_control(&item.extractor),
             item.token_count
         );
     }
@@ -812,10 +839,17 @@ fn summarize_open(envelope: &devdocs_model::ResultEnvelope) -> String {
         .first()
         .map(|item| escape_control(&item.snippet))
         .unwrap_or_default();
-    if let Some(item) = envelope.results.first()
-        && let Some(attribution) = &item.attribution
-    {
-        let _ = writeln!(out, "\n{}", escape_control(attribution));
+    if let Some(item) = envelope.results.first() {
+        let _ = writeln!(
+            out,
+            "\nfetched {} · {} / {}",
+            escape_control(&item.fetched_at),
+            escape_control(&item.adapter),
+            escape_control(&item.extractor)
+        );
+        if let Some(attribution) = &item.attribution {
+            let _ = writeln!(out, "{}", escape_control(attribution));
+        }
     }
     if envelope.truncated
         && let Some(cursor) = &envelope.next_cursor

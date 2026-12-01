@@ -217,7 +217,7 @@ pub fn symbol_quarantined_count(
 /// last dot-segment as a secondary exact attempt
 /// (docs/implementation/13 §M5 step 3) before the prefix modes fall
 /// through.
-fn ladder_attempts(normalized: &str) -> Vec<(SymbolMatch, String)> {
+pub(crate) fn ladder_attempts(normalized: &str) -> Vec<(SymbolMatch, String)> {
     let mut attempts: Vec<(SymbolMatch, String)> =
         vec![(SymbolMatch::Exact, normalized.to_owned())];
     if let Some((_, last)) = normalized.rsplit_once('.')
@@ -342,6 +342,7 @@ mod tests {
                 review_flagged: false,
                 rule_names: Vec::new(),
                 code_caution: false,
+                extractor: String::from("segment"),
             })
             .collect();
         store.publish_generation(&record, &new_chunks).unwrap();

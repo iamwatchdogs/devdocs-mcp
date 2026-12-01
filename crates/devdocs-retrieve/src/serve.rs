@@ -37,10 +37,18 @@ pub struct Plan {
     /// The resume point: the last served chunk id (`search`) or the char
     /// offset (`open`) the next page continues after.
     pub cursor: Option<u64>,
+    /// The session id the search serves under (`--session`,
+    /// docs/implementation/08 §Session dedup). `None` — the eval,
+    /// open/verify, and symbol paths — reads and writes no trajectory
+    /// state at all.
+    pub session: Option<String>,
+    /// Whether returned content is recorded in the session.
+    pub record_session: bool,
 }
 
 impl Plan {
-    /// The documented defaults: limit 8, max-tokens 2000, k 60, no cursor.
+    /// The documented defaults: limit 8, max-tokens 2000, k 60, no cursor,
+    /// no session.
     #[must_use]
     pub fn defaults() -> Self {
         Self {
@@ -48,6 +56,8 @@ impl Plan {
             max_tokens: 2000,
             rrf_k: crate::fusion::RRF_K_DEFAULT,
             cursor: None,
+            session: None,
+            record_session: true,
         }
     }
 }
@@ -70,7 +80,8 @@ pub struct PackedSearch {
     pub requested_text: Option<String>,
     /// The symbol-rung (rung 1) hits as captured before fusion and packing
     /// — the eval harness's symbol-recall input, independent of what the
-    /// budget pack served (docs/implementation/14 §Metrics).
+    /// budget pack served (docs/implementation/14 §Metrics). Empty for
+    /// session searches, which stream their candidate rungs to disk.
     pub symbol_rung_hits: Vec<Hit>,
 }
 
@@ -143,14 +154,13 @@ pub fn search_packed(
     ctx: &ProjectContext,
     plan: &Plan,
 ) -> Result<PackedSearch, RetrieveError> {
+    if plan.session.is_some() {
+        return search_session_packed(store, query, ctx, plan);
+    }
     let resolved = resolve(query, ctx);
 
-    // Plan the rungs from the resolution. The headroom is 4× the requested
-    // hits (docs/08 §Rungs, rungs 1 and 2). The version pick hoists ahead
-    // of the rungs so the symbol rung pins to the served version exactly
-    // like the FTS rungs do.
-    let headroom = plan.limit.saturating_mul(4).max(1);
     let served = version_pick(store, &resolved)?;
+    let headroom = plan.limit.saturating_mul(4).max(1);
     let mut rung_hits: Vec<Vec<Hit>> = match &served {
         Some(pinned) => symbol_rungs(store, &query.text, &pinned.source_ids, headroom, 0)?.0,
         None => vec![symbol_rung(
@@ -204,6 +214,242 @@ pub fn search_packed(
         requested_text,
         symbol_rung_hits,
     })
+}
+
+// The miss check reads only a small number of matching rows.
+const SESSION_PAGE_SIZE: u32 = 128;
+const SESSION_SNAPSHOT_RETRIES: usize = 3;
+
+fn spill_symbols(
+    store: &Store,
+    query: &Query,
+    resolved: &crate::resolver::Resolved,
+    served: Option<&ServedVersion>,
+    spill: &devdocs_store::FusionSpill,
+) -> Result<bool, RetrieveError> {
+    use devdocs_store::SymbolScope;
+    let normalized = crate::rung::normalize_symbol(&query.text);
+    if normalized.is_empty() {
+        return Ok(false);
+    }
+    let scopes = match served {
+        Some(pinned) => pinned
+            .source_ids
+            .iter()
+            .copied()
+            .map(SymbolScope::Source)
+            .collect(),
+        None => vec![match scope_for(resolved) {
+            Scope::All => SymbolScope::All,
+            Scope::Library(name) => SymbolScope::Library(name.to_owned()),
+            Scope::Source(id) => SymbolScope::Source(id),
+        }],
+    };
+    for (mode, candidate) in crate::rung::ladder_attempts(&normalized) {
+        let mut found = false;
+        for scope in &scopes {
+            if !store
+                .search_symbols(&candidate, mode, scope.clone(), 1, 0)?
+                .is_empty()
+            {
+                found = true;
+                break;
+            }
+        }
+        if found {
+            for scope in &scopes {
+                store.visit_symbols(
+                    &candidate,
+                    mode,
+                    scope.clone(),
+                    u32::MAX,
+                    0,
+                    |hit, rank| spill.push(&hit, rank),
+                )?;
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn spill_text_rung(
+    store: &Store,
+    query: &Query,
+    scope: devdocs_store::FtsScope<'_>,
+    spill: &devdocs_store::FusionSpill,
+) -> Result<bool, RetrieveError> {
+    let expr = rung_match_expr(&query.text);
+    Ok(store.visit_fts(&expr, scope, |hit, rank| spill.push(&hit, rank))?)
+}
+
+fn session_candidates(
+    store: &Store,
+    query: &Query,
+    resolved: &crate::resolver::Resolved,
+    served: Option<&ServedVersion>,
+    spill: &devdocs_store::FusionSpill,
+) -> Result<bool, RetrieveError> {
+    use devdocs_store::FtsScope;
+    let mut any = spill_symbols(store, query, resolved, served, spill)?;
+    if let Some(pinned) = served {
+        any |= spill_text_rung(
+            store,
+            query,
+            FtsScope::LibraryVersion(&pinned.library, pinned.served.as_str()),
+            spill,
+        )?;
+        if is_migration_query(&query.text)
+            && let Some(older) = nearest_older(&pinned.available, &pinned.served)
+            && let Some(id) = store.find_source(&pinned.library, older.as_str())?
+        {
+            any |= spill_text_rung(store, query, FtsScope::Source(id), spill)?;
+        }
+    } else {
+        if query.library.is_some() {
+            return Err(MissReason::NotIndexed.into());
+        }
+        let mut version_hits = false;
+        if let Some(version) = query.version.as_deref() {
+            version_hits = spill_text_rung(store, query, FtsScope::Version(version), spill)?;
+        }
+        if !version_hits {
+            any |= spill_text_rung(store, query, FtsScope::All, spill)?;
+        }
+        any |= version_hits;
+    }
+    Ok(any)
+}
+
+type SelectedHashes = Vec<(i64, Vec<[u8; 32]>)>;
+
+fn select_session_page(
+    snapshot: &Store,
+    session: &str,
+    spill: &devdocs_store::FusionSpill,
+    plan: &Plan,
+) -> Result<(crate::budget::Packed, SelectedHashes), RetrieveError> {
+    let mut items: Vec<(Hit, f64)> = Vec::new();
+    let mut selected_hashes: Vec<(i64, Vec<[u8; 32]>)> = Vec::new();
+    let mut in_page = std::collections::HashSet::new();
+    let mut used = 0_u64;
+    let mut waiting = plan.cursor;
+    let mut truncated = false;
+    spill.visit(|hit, fused_score| -> Result<bool, RetrieveError> {
+        if let Some(cursor) = waiting {
+            if hit.chunk_id == i64::try_from(cursor).unwrap_or(-1) {
+                waiting = None;
+            }
+            return Ok(true);
+        }
+        let snippet = crate::item::served_snippet(&hit);
+        let hashes = (!snippet.is_empty())
+            .then(|| [hit.content_hash, devdocs_store::content_hash(&snippet)]);
+        if let Some(hashes) = hashes
+            && (in_page.contains(&hashes[0])
+                || in_page.contains(&hashes[1])
+                || snapshot.has_session_hash(session, &hashes[0])?
+                || snapshot.has_session_hash(session, &hashes[1])?)
+        {
+            return Ok(true);
+        }
+        let cost = u64::from(hit.token_count);
+        if items.len() >= usize::try_from(plan.limit.max(1)).unwrap_or(usize::MAX)
+            || (!items.is_empty() && used.saturating_add(cost) > plan.max_tokens)
+        {
+            truncated = true;
+            return Ok(false);
+        }
+        let hashes = hashes.map_or_else(Vec::new, |hashes| hashes.to_vec());
+        in_page.extend(hashes.iter().copied());
+        selected_hashes.push((hit.chunk_id, hashes));
+        used += cost;
+        let confidence = if hit.review_flagged {
+            fused_score * REVIEW_FLAG_PENALTY
+        } else {
+            fused_score
+        };
+        items.push((hit, confidence));
+        Ok(true)
+    })?;
+    if let Some(cursor) = waiting {
+        return Err(UsageError::UnknownCursor(cursor.to_string()).into());
+    }
+    let next_cursor = if truncated {
+        items.last().map(|(hit, _)| hit.chunk_id.to_string())
+    } else {
+        None
+    };
+    let page = crate::budget::Packed {
+        items,
+        truncated,
+        next_cursor,
+    };
+    Ok((page, selected_hashes))
+}
+
+fn search_session_packed(
+    store: &Store,
+    query: &Query,
+    ctx: &ProjectContext,
+    plan: &Plan,
+) -> Result<PackedSearch, RetrieveError> {
+    let session = plan.session.as_deref().unwrap_or_default();
+    for _ in 0..SESSION_SNAPSHOT_RETRIES {
+        let (snapshot, marker) = store.search_snapshot(session)?;
+        if snapshot.is_legacy_session(session)? {
+            return Err(UsageError::LegacySession.into());
+        }
+        let resolved = resolve(query, ctx);
+        let served = version_pick(&snapshot, &resolved)?;
+        let spill = devdocs_store::FusionSpill::new()?;
+        if !session_candidates(&snapshot, query, &resolved, served.as_ref(), &spill)? {
+            return Err(empty_fusion_miss(
+                &snapshot,
+                query,
+                &resolved,
+                served.as_ref(),
+                SESSION_PAGE_SIZE,
+            )?);
+        }
+        spill.finish(plan.rrf_k)?;
+        let picked = served.as_ref().map_or(VersionStatus::Alias, |s| s.status);
+        let served_version = served.as_ref().map(|s| s.served.as_str().to_owned());
+        let requested_text = if served.is_some() {
+            resolved.version.clone()
+        } else {
+            query.version.clone()
+        };
+        let (page, selected_hashes) = select_session_page(&snapshot, session, &spill, plan)?;
+        let result = snapshot.claim_snapshot(
+            marker,
+            session,
+            &now_rfc3339(),
+            |claim, legacy| -> Result<crate::budget::Packed, RetrieveError> {
+                if legacy {
+                    return Err(UsageError::LegacySession.into());
+                }
+                if plan.record_session {
+                    for (id, hashes) in &selected_hashes {
+                        claim.record(*id, hashes)?;
+                    }
+                }
+                Ok(page)
+            },
+        )?;
+        if let Some(packed) = result {
+            return Ok(PackedSearch {
+                items: packed.items,
+                truncated: packed.truncated,
+                next_cursor: packed.next_cursor,
+                pick_status: picked,
+                served_version,
+                requested_text,
+                symbol_rung_hits: Vec::new(),
+            });
+        }
+    }
+    Err(devdocs_store::StoreError::SnapshotChanged.into())
 }
 
 /// The exact symbol lookup (docs/08 §CLI contract: `devdocs symbol
@@ -886,6 +1132,9 @@ fn served_item(
         version_status: VersionStatus::Verified,
         content_hash: crate::item::hex(&chunk.content_hash),
         license_status: chunk.license_status.clone(),
+        fetched_at: chunk.fetched_at.clone(),
+        adapter: chunk.adapter.clone(),
+        extractor: chunk.extractor.clone(),
         // Attribution joins at the command layer from the declarative
         // config (docs/implementation/07 §License gate).
         attribution: None,

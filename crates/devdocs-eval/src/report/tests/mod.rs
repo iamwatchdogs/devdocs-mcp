@@ -54,7 +54,7 @@ fn fixture_baseline() -> Baseline {
 fn report_snapshot() {
     let (question, score) = fixture_question();
     let metrics = SuiteMetrics::new(&[(question.clone(), score.clone())]);
-    let gates = gates::evaluate(&metrics, Some(12.5));
+    let gates = gates::evaluate(&metrics, Some(12.5), None);
     let scored = vec![(question, score)];
     let baseline = fixture_baseline();
     let suite_hash = "0".repeat(64);
@@ -155,6 +155,7 @@ fn gate_table_renders_every_row() {
             version_correctness: Fraction { hits: 0, total: 1 },
         },
         Some(9.9),
+        None,
     ));
     for gate in [
         "Symbol recall",

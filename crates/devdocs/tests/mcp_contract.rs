@@ -16,7 +16,7 @@ mod mcp_corpus;
 
 use std::path::PathBuf;
 
-use common::Env;
+use common::{Env, result_refs};
 use devdocs_mcp::DevdocsServer;
 use devdocs_model::config::{Config, SearchConfig};
 use mcp_corpus::{CORPUS, CorpusQuery, Kind, Outcome};
@@ -124,6 +124,10 @@ impl Gate {
                     args.push(String::from("--version"));
                     args.push(version.to_owned());
                 }
+                if let Some(session) = entry.session {
+                    args.push(String::from("--session"));
+                    args.push(session.to_owned());
+                }
                 args
             }
             Kind::Open => vec![
@@ -167,6 +171,9 @@ impl Gate {
                 }
                 if let Some(version) = entry.version {
                     map["version"] = json!(version);
+                }
+                if let Some(session) = entry.session {
+                    map["session"] = json!(session);
                 }
                 if let Some(detail) = entry.detail {
                     map["detail"] = json!(detail);
@@ -296,7 +303,7 @@ impl Gate {
 
     /// The detail comparison, shape-only (the CLI has no `--detail`
     /// flag): the projection text snapshots, and the projected field
-    /// sets hold — `name` keeps the identity fields only, `summary`
+    /// sets hold — `name` keeps identity and provenance, `summary`
     /// drops `examples` only.
     async fn compare_detail(&self, entry: &CorpusQuery) {
         let label = format!("detail[{}]", entry.detail.expect("a detail entry"));
@@ -311,7 +318,8 @@ impl Gate {
         match entry.detail.expect("a detail entry") {
             "name" => {
                 insta::assert_json_snapshot!("detail_name_search", value, {
-                    ".served_at" => "<served_at>"
+                    ".served_at" => "<served_at>",
+                    ".results[].fetched_at" => "<fetched_at>"
                 });
                 let mut keys = sorted_keys(&value);
                 assert_eq!(
@@ -322,14 +330,23 @@ impl Gate {
                     keys = sorted_keys(item);
                     assert_eq!(
                         keys,
-                        vec!["ref", "served_version", "title", "version_status"],
-                        "{label}: the name projection keeps the identity fields only"
+                        vec![
+                            "adapter",
+                            "extractor",
+                            "fetched_at",
+                            "ref",
+                            "served_version",
+                            "title",
+                            "version_status"
+                        ],
+                        "{label}: the name projection keeps identity and provenance"
                     );
                 }
             }
             "summary" => {
                 insta::assert_json_snapshot!("detail_summary_search", value, {
-                    ".served_at" => "<served_at>"
+                    ".served_at" => "<served_at>",
+                    ".results[].fetched_at" => "<fetched_at>"
                 });
                 // The expected key set derives from a full envelope item
                 // of the same query minus `examples`, so a projection
@@ -573,6 +590,122 @@ async fn verify_doc_matches_the_cli_hash() {
     }
 }
 
+/// Sessioned search parity: the same query sequence under distinct
+/// session ids per side — each side evolves its own trajectory state in
+/// the shared index, so every step must stay byte-identical minus
+/// `served_at` (docs/implementation/08 §Session dedup; the gate proves
+/// the CLI and MCP paths drive the same retrieve core).
+#[tokio::test]
+async fn sessioned_search_sequences_match_the_cli_byte_for_byte() {
+    let gate = Gate::contract().await;
+    let entries: Vec<&CorpusQuery> = CORPUS.iter().filter(|e| is_plain(e)).take(3).collect();
+    // The sequence repeats its first entry, so the accumulated
+    // trajectory of one session down-ranks on both sides identically.
+    let sequence = [0usize, 1, 0];
+    for (step, index) in sequence.iter().enumerate() {
+        let cli_entry = CorpusQuery {
+            session: Some("parity-cli"),
+            ..entries[*index].clone()
+        };
+        let mcp_entry = CorpusQuery {
+            session: Some("parity-mcp"),
+            ..entries[*index].clone()
+        };
+        let result = gate.mcp_call(&mcp_entry).await;
+        assert_eq!(
+            result.is_error,
+            Some(false),
+            "step {step}: a sessioned hit must serve"
+        );
+        let text = mcp_text(&result).to_owned();
+        let args = gate.cli_args(&cli_entry);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, stdout, stderr) = gate.cli(&arg_refs);
+        assert_eq!(code, 0, "step {step}: stdout {stdout:?} stderr {stderr:?}");
+        assert_eq!(
+            common::strip_served_at(&text),
+            common::strip_served_at(&stdout),
+            "step {step}: the sessioned envelopes must be byte-identical except served_at"
+        );
+    }
+}
+
+/// The session dedup crosses the edges: the CLI's first query records
+/// its page under one session id, and the MCP query in the same session
+/// down-ranks those chunks — the served refs never overlap, and the
+/// trajectory holds exactly the two recorded ids
+/// (docs/implementation/08 §Session dedup: one retrieve core records
+/// identically on both edges).
+#[tokio::test]
+async fn a_shared_session_down_ranks_across_the_edges() {
+    let gate = Gate::contract().await;
+    // `widget` matches seven corpus chunks, and the 30-token budget cuts
+    // each page to its first item, so both pages serve exactly one chunk
+    // and the second page must name an unserved one.
+    let base = CORPUS
+        .iter()
+        .find(|e| is_plain(e) && e.query == "first widget project")
+        .map(|e| CorpusQuery {
+            query: "widget",
+            max_tokens: Some(30),
+            ..e.clone()
+        })
+        .expect("the plain slice carries a widget query");
+    let cli_entry = CorpusQuery {
+        session: Some("parity-shared"),
+        ..base.clone()
+    };
+    let mcp_entry = CorpusQuery {
+        session: Some("parity-shared"),
+        ..base.clone()
+    };
+
+    // The CLI page first: one served ref recorded under the session.
+    let args = gate.cli_args(&cli_entry);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, stdout, stderr) = gate.cli(&arg_refs);
+    assert_eq!(code, 0, "the cli page serves: {stdout:?} {stderr:?}");
+    let cli_envelope: Value = serde_json::from_str(stdout.trim()).expect("the envelope parses");
+    let cli_refs = result_refs(&cli_envelope);
+    assert_eq!(
+        cli_refs.len(),
+        1,
+        "the budget cut the page to one: {cli_envelope}"
+    );
+
+    // The MCP page in the same session: an unserved chunk, never the
+    // chunk the CLI page served.
+    let result = gate.mcp_call(&mcp_entry).await;
+    assert_eq!(result.is_error, Some(false), "the mcp page must serve");
+    let mcp_envelope: Value = serde_json::from_str(mcp_text(&result)).expect("the envelope parses");
+    let mcp_refs = result_refs(&mcp_envelope);
+    assert_eq!(
+        mcp_refs.len(),
+        1,
+        "the budget cut the page to one: {mcp_envelope}"
+    );
+    for cli_ref in &cli_refs {
+        assert!(
+            !mcp_refs.contains(cli_ref),
+            "the mcp page re-served {cli_ref} from the cli page"
+        );
+    }
+
+    // The trajectory holds exactly the two ids the two edges packed.
+    let served: Vec<i64> = {
+        let conn = rusqlite::Connection::open(gate.env.root.join("data").join("docs.db"))
+            .expect("the index opens");
+        let mut stmt = conn
+            .prepare("SELECT chunk_id FROM session_trajectory WHERE session_id = 'parity-shared'")
+            .expect("the trajectory reads");
+        stmt.query_map([], |row| row.get(0))
+            .expect("the rows map")
+            .collect::<Result<Vec<i64>, _>>()
+            .expect("the rows read")
+    };
+    assert_eq!(served.len(), 2, "one id per edge: {served:?}");
+}
+
 /// `verify_doc` on a hash-drifted chunk answers the `HASH_MISMATCH`
 /// error envelope — the same drift the CLI reports (the drift itself is
 /// planted through the testkit helper, the same move the CLI drift test
@@ -613,4 +746,129 @@ async fn open_doc_with_an_unparseable_ref_reports_usage() {
     assert_eq!(result.is_error, Some(true), "a bad ref must fail");
     let envelope: Value = serde_json::from_str(mcp_text(&result)).expect("the envelope parses");
     assert_eq!(envelope["error"], json!("USAGE"), "{envelope}");
+}
+
+/// A name-only response does not claim a snippet before a full response.
+#[tokio::test]
+async fn name_then_full_keeps_unseen_session_content() {
+    let gate = Gate::contract().await;
+    let base = CORPUS
+        .iter()
+        .find(|e| is_plain(e) && e.query == "first widget project")
+        .expect("corpus query");
+    let name = CorpusQuery {
+        query: "widget",
+        detail: Some("name"),
+        max_tokens: Some(30),
+        session: Some("name-full"),
+        ..base.clone()
+    };
+    let full = CorpusQuery {
+        detail: Some("full"),
+        ..name.clone()
+    };
+    let first = gate.mcp_call(&name).await;
+    assert_eq!(first.is_error, Some(false));
+    let names: Value = serde_json::from_str(mcp_text(&first)).unwrap();
+    let second = gate.mcp_call(&full).await;
+    assert_eq!(second.is_error, Some(false));
+    let items: Value = serde_json::from_str(mcp_text(&second)).unwrap();
+    assert_eq!(result_refs(&names), result_refs(&items));
+    assert_ne!(items["results"][0]["snippet"].as_str().unwrap(), "");
+}
+
+/// Both interfaces tell callers when a legacy session needs a new ID.
+#[tokio::test]
+async fn legacy_session_errors_on_cli_and_mcp() {
+    let gate = Gate::contract().await;
+    let conn = rusqlite::Connection::open(gate.env.root.join("data").join("docs.db")).unwrap();
+    conn.execute(
+        "INSERT INTO session_legacy(session_id) VALUES ('legacy')",
+        [],
+    )
+    .unwrap();
+    let base = CORPUS.iter().find(|e| is_plain(e)).unwrap();
+    let entry = CorpusQuery {
+        session: Some("legacy"),
+        ..base.clone()
+    };
+    let mcp = gate.mcp_call(&entry).await;
+    assert_eq!(mcp.is_error, Some(true));
+    assert!(mcp_text(&mcp).contains("use a new session ID"));
+    let name_entry = CorpusQuery {
+        detail: Some("name"),
+        ..entry.clone()
+    };
+    let name_result = gate.mcp_call(&name_entry).await;
+    assert_eq!(name_result.is_error, Some(true));
+    assert!(mcp_text(&name_result).contains("use a new session ID"));
+    let args = gate.cli_args(&entry);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, _, stderr) = gate.cli(&refs);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("use a new session ID"));
+}
+
+/// Summary sends snippets and must claim their content in the session.
+#[tokio::test]
+async fn summary_then_full_does_not_repeat_session_content() {
+    let gate = Gate::contract().await;
+    let base = CORPUS
+        .iter()
+        .find(|e| is_plain(e) && e.query == "first widget project")
+        .expect("corpus query");
+    let summary = CorpusQuery {
+        query: "widget",
+        detail: Some("summary"),
+        max_tokens: Some(30),
+        session: Some("summary-full"),
+        ..base.clone()
+    };
+    let full = CorpusQuery {
+        detail: Some("full"),
+        ..summary.clone()
+    };
+    let first = gate.mcp_call(&summary).await;
+    assert_eq!(first.is_error, Some(false));
+    let summary_result: Value = serde_json::from_str(mcp_text(&first)).unwrap();
+    assert_ne!(
+        summary_result["results"][0]["snippet"].as_str().unwrap(),
+        ""
+    );
+    let second = gate.mcp_call(&full).await;
+    assert_eq!(second.is_error, Some(false));
+    let full_result: Value = serde_json::from_str(mcp_text(&second)).unwrap();
+    assert_ne!(result_refs(&summary_result), result_refs(&full_result));
+    assert_ne!(
+        summary_result["results"][0]["snippet"],
+        full_result["results"][0]["snippet"]
+    );
+}
+
+/// Name-only results respect content already served in the same session.
+#[tokio::test]
+async fn full_then_name_respects_session_history() {
+    let gate = Gate::contract().await;
+    let base = CORPUS
+        .iter()
+        .find(|e| is_plain(e) && e.query == "first widget project")
+        .unwrap();
+    let full = CorpusQuery {
+        query: "widget",
+        detail: Some("full"),
+        max_tokens: Some(30),
+        session: Some("full-name"),
+        ..base.clone()
+    };
+    let name = CorpusQuery {
+        detail: Some("name"),
+        ..full.clone()
+    };
+    let first = gate.mcp_call(&full).await;
+    let second = gate.mcp_call(&name).await;
+    assert_eq!(first.is_error, Some(false));
+    assert_eq!(second.is_error, Some(false));
+    let first: Value = serde_json::from_str(mcp_text(&first)).unwrap();
+    let second: Value = serde_json::from_str(mcp_text(&second)).unwrap();
+    assert_ne!(result_refs(&first), result_refs(&second));
 }

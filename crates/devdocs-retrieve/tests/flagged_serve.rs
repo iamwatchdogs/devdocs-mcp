@@ -347,3 +347,44 @@ fn the_open_path_carries_the_caution_flag() {
     assert!(item.results[0].code_caution);
     assert_eq!(item.results[0].version_status, VersionStatus::Verified);
 }
+
+/// The trust metadata always serves: every item carries the source's
+/// fetch time and adapter kind, and the chunk's recorded extractor —
+/// migration 0006 backfills the seeded rows with `segment`, and the keys
+/// serialize even on a clean item (docs/implementation/08 §Result
+/// envelope).
+#[test]
+fn the_served_items_carry_the_trust_metadata() {
+    let (dir, store) = flagged_store(&[
+        (
+            devdocs_testkit::ChunkFlags::default(),
+            "Routing plans the request path.",
+        ),
+        (devdocs_testkit::ChunkFlags::default(), BODY),
+    ]);
+    let query = Query::new("routing", Some("acme"), None);
+    let envelope = search(&store, &query, dir.path(), &Plan::defaults()).unwrap();
+    assert_eq!(envelope.results.len(), 2);
+    for item in &envelope.results {
+        assert_eq!(item.adapter, "llms_txt", "item: {}", item.doc_ref);
+        assert_eq!(item.extractor, "segment", "item: {}", item.doc_ref);
+        assert_eq!(
+            item.fetched_at, "2026-01-01T00:00:00Z",
+            "item: {}",
+            item.doc_ref
+        );
+    }
+    // The keys ride on the JSON even when the optional keys are absent.
+    let clean = envelope
+        .results
+        .iter()
+        .find(|item| !item.code_caution)
+        .unwrap();
+    let json = serde_json::to_string(clean).unwrap();
+    assert!(json.contains(r#""adapter":"llms_txt""#), "json: {json}");
+    assert!(json.contains(r#""extractor":"segment""#), "json: {json}");
+    assert!(
+        json.contains(r#""fetched_at":"2026-01-01T00:00:00Z""#),
+        "json: {json}"
+    );
+}

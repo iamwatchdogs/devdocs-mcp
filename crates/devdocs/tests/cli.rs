@@ -1730,16 +1730,160 @@ fn transitions_sweep_a_passed_expiry_before_the_move() {
     );
 }
 
-/// `devdocs sync` is still the M1 placeholder: the empty result envelope
-/// on stdout, exit 0 (docs/implementation/13 §M1).
+/// Sync replays the configured source offline and respects its refresh interval.
 #[test]
-fn sync_prints_the_placeholder_envelope() {
+fn sync_ingests_a_registered_source_and_skips_it_until_due() {
     let env = Env::new();
-    let (code, stdout, stderr) = output(env.cmd(), &["sync"]);
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let db = env.root.join("sync.db");
+    let args = [
+        "sync",
+        "acme",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--json",
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    let (code, stdout, stderr) = output(env.cmd(), &args);
     assert_eq!(code, 0, "stderr: {stderr}");
-    let envelope: Value = serde_json::from_str(stdout.trim())
-        .unwrap_or_else(|e| panic!("stdout is not JSON: {stdout:?}: {e}"));
-    assert_eq!(envelope["results"], serde_json::json!([]));
+    let first: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    assert_eq!(first["results"][0]["status"], "refreshed");
+    assert_eq!(first["results"][0]["library"], "acme");
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let second: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    assert_eq!(second["results"][0]["status"], "current");
+}
+
+/// An explicit zero-day interval forces a check on each run.
+#[test]
+fn sync_refresh_override_takes_precedence() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let mut body = std::fs::read_to_string(&config).expect("config");
+    body.push_str("refresh_days = 0\n");
+    std::fs::write(&config, body).expect("config written");
+    let db = env.root.join("sync-override.db");
+    let args = [
+        "sync",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--json",
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    for _ in 0..2 {
+        let (code, stdout, stderr) = output(env.cmd(), &args);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+        assert_eq!(report["results"][0]["status"], "refreshed");
+    }
+}
+
+/// Lockfile membership and recent query activity select their shorter intervals.
+#[test]
+fn sync_uses_refresh_classes() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let db = env.root.join("sync-classes.db");
+    let args = [
+        "sync",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--json",
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    let run = || {
+        let mut cmd = env.cmd();
+        cmd.current_dir(&env.root);
+        let (code, stdout, stderr) = output(cmd, &args);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        serde_json::from_str::<Value>(stdout.trim()).expect("JSON report")
+    };
+    assert_eq!(run()["results"][0]["status"], "refreshed");
+    let conn = rusqlite::Connection::open(&db).expect("database");
+    conn.execute(
+        "UPDATE sync_state SET checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-8 days')",
+        [],
+    )
+    .expect("check time");
+    assert_eq!(run()["results"][0]["status"], "current");
+    conn.execute(
+        "INSERT INTO library_activity(library, queried_at) VALUES ('acme', datetime('now'))",
+        [],
+    )
+    .expect("activity");
+    assert_eq!(run()["results"][0]["status"], "refreshed");
+    conn.execute(
+        "UPDATE sync_state SET checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-3 days')",
+        [],
+    )
+    .expect("check time");
+    std::fs::write(
+        env.root.join("Cargo.lock"),
+        "version = 3\n[[package]]\nname = \"acme\"\nversion = \"1.0.0\"\n",
+    )
+    .expect("lockfile");
+    assert_eq!(run()["results"][0]["status"], "refreshed");
+}
+
+/// A denied source is blocked even when it is not due for a refresh.
+#[test]
+fn sync_blocks_a_denied_source_before_fetching() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let db = env.root.join("sync-denied.db");
+    let args = [
+        "sync",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--json",
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    let (code, _, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let conn = rusqlite::Connection::open(&db).expect("database");
+    conn.execute("UPDATE sources SET license_status = 'denied'", [])
+        .expect("deny");
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 3, "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("FETCH_BLOCKED"), "stderr: {stderr}");
+}
+
+/// An unknown library fails before a fetch can start.
+#[test]
+fn sync_rejects_an_unknown_library() {
+    let env = Env::new();
+    let config = write_config(&env, true);
+    let (code, stdout, stderr) = output(
+        env.cmd(),
+        &[
+            "sync",
+            "unknown",
+            "--json",
+            "--config",
+            config.to_str().expect("config path"),
+        ],
+    );
+    assert_eq!(code, 1, "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("unknown source"), "stderr: {stderr}");
 }
 
 /// The `run_mcp` transport guard is public-API behavior: a caller that

@@ -141,7 +141,7 @@ Commands:
 | Command | Purpose |
 |---|---|
 | `devdocs add <source> [--version V] [--kind K] [--fixture DIR] [--record-to DIR]` | Ingest a source through the ladder; `--fixture` replays offline (llms.txt: recorded responses, git: a materialized fixture tree, [07](07-ingest-pipeline.md) §Live-response recording and §Git adapter), `--record-to` records them |
-| `devdocs sync [library]` | Refresh stale approved sources |
+| `devdocs sync [library]` | Refresh stale approved sources; `--fixture DIR` replays ingest fixtures offline |
 | `devdocs list [--json]` | List indexed libraries and versions |
 | `devdocs search "query" [--library L] [--version V] [--limit N] [--cursor C] [--max-tokens T] [--session SESSION_ID] [--json]` | Hybrid search; `--session` down-ranks already-served chunks within that session (§Session dedup) |
 | `devdocs symbol <library[@version]> <symbol> [--cursor C] [--json]` | Exact symbol lookup |

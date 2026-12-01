@@ -278,6 +278,18 @@ pub fn run_add(
     fixture_dir: Option<&std::path::Path>,
     record_to: Option<&std::path::Path>,
 ) -> Result<serde_json::Value, Error> {
+    run_add_inner(config, source, version, kind, fixture_dir, record_to, false)
+}
+
+fn run_add_inner(
+    config: &Config,
+    source: &str,
+    version: Option<&str>,
+    kind: Option<&str>,
+    fixture_dir: Option<&std::path::Path>,
+    record_to: Option<&std::path::Path>,
+    sync: bool,
+) -> Result<serde_json::Value, Error> {
     // The replay set and the recorder are opposites — one reads recorded
     // responses, the other writes them — so carrying both is a broken
     // invocation, refused before anything else runs.
@@ -341,7 +353,15 @@ pub fn run_add(
                 return Err(error);
             }
         };
-        return run_add_git(config, &store, &index_url, &grant.name, pin, fixture_dir);
+        return run_add_git(
+            config,
+            &store,
+            &index_url,
+            &grant.name,
+            pin,
+            fixture_dir,
+            sync,
+        );
     }
 
     let store = wiring::open_store(config, false)?;
@@ -375,6 +395,7 @@ pub fn run_add(
     let recorder = record_to.map(|_| devdocs_ingest::Recorder::new());
     let version = version.unwrap_or("latest");
     let job = IngestJob::new(config, &guard, fixture.as_ref());
+    let job = if sync { job.with_sync() } else { job };
     let job = match &recorder {
         Some(recorder) => job.with_recorder(recorder),
         None => job,
@@ -411,6 +432,7 @@ fn run_add_git(
     library: &str,
     pin: &str,
     fixture_dir: Option<&std::path::Path>,
+    sync: bool,
 ) -> Result<serde_json::Value, Error> {
     let guard = devdocs_ingest::FetchGuard::from_fetch_config(&config.fetch);
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -427,6 +449,9 @@ fn run_add_git(
     // creates with mode 0700 when missing.
     let data_root = devdocs_model::config::data_root()?;
     let mut job = IngestJob::new(config, &guard, None);
+    if sync {
+        job = job.with_sync();
+    }
     if let Some(fixture_dir) = fixture_dir {
         job = job.with_git_fixture(fixture_dir);
     }
@@ -484,6 +509,136 @@ fn add_report(outcome: &devdocs_ingest::IngestOutcome) -> Result<serde_json::Val
         "commit_sha": outcome.commit_sha,
         "events": events,
     }))
+}
+
+/// One source version considered by a sync run.
+#[derive(Debug, serde::Serialize)]
+pub struct SyncEntry {
+    /// The registered library name.
+    pub library: String,
+    /// The indexed version.
+    pub version: String,
+    /// Whether the source was refreshed or is still current.
+    pub status: &'static str,
+    /// The ingest report for a refreshed source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ingest: Option<serde_json::Value>,
+}
+
+/// The results of an explicit sync run.
+#[derive(Debug, serde::Serialize)]
+pub struct SyncReport {
+    /// Source versions considered, in registry order.
+    pub results: Vec<SyncEntry>,
+}
+
+const CORE_REFRESH_DAYS: u32 = 2;
+const ACTIVE_REFRESH_DAYS: u32 = 7;
+const OTHER_REFRESH_DAYS: u32 = 30;
+const QUERY_ACTIVITY_DAYS: u32 = 30;
+
+/// Refreshes the registered sources that have reached their refresh interval.
+///
+/// # Errors
+/// Returns a usage error for an unknown library or a missing git pin, and
+/// propagates license, store, and ingest failures.
+pub fn run_sync(
+    config: &Config,
+    library: Option<&str>,
+    fixture: Option<&std::path::Path>,
+) -> Result<SyncReport, Error> {
+    if let Some(name) = library
+        && !config
+            .sources
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case(name))
+    {
+        return Err(Error::Usage(format!("unknown source `{name}`")));
+    }
+    let store = wiring::open_store(config, false)?;
+    let corpus = store
+        .list_corpus()
+        .map_err(|e| wiring::map_store_error(&e))?;
+    let project = devdocs_retrieve::resolver::ProjectContext::detect(&project_dir()?);
+    let mut results = Vec::new();
+    for (name, source) in &config.sources {
+        if library.is_some_and(|selected| !name.eq_ignore_ascii_case(selected)) {
+            continue;
+        }
+        let url = source
+            .parsed_url(&format!("sources.{name}"))?
+            .ok_or_else(|| Error::Usage(format!("source `{name}` has no URL")))?;
+        if let Err(error) = gate_fetch(&store, config, &url) {
+            withdraw_on_terminal_refusal(&store, config, &url)?;
+            return Err(error);
+        }
+        let kind = source.kind.as_deref().unwrap_or("llms_txt");
+        let is_core = project
+            .deps
+            .iter()
+            .any(|dep| dep.library.eq_ignore_ascii_case(name));
+        let interval = if let Some(days) = source.refresh_days {
+            days
+        } else if is_core {
+            CORE_REFRESH_DAYS
+        } else if store
+            .is_library_recently_queried(name, QUERY_ACTIVITY_DAYS)
+            .map_err(|e| wiring::map_store_error(&e))?
+        {
+            ACTIVE_REFRESH_DAYS
+        } else {
+            OTHER_REFRESH_DAYS
+        };
+        let versions: Vec<_> = corpus
+            .iter()
+            .filter(|entry| {
+                entry.library.eq_ignore_ascii_case(name)
+                    && entry.kind == kind
+                    && entry.origin_url == url.as_str()
+            })
+            .collect();
+        if versions.is_empty() {
+            if kind == "git" {
+                return Err(Error::Usage(format!(
+                    "source `{name}` has no indexed git pin; use devdocs add with --version first"
+                )));
+            }
+            let ingest =
+                run_add_inner(config, url.as_str(), None, Some(kind), fixture, None, true)?;
+            results.push(SyncEntry {
+                library: name.clone(),
+                version: "latest".to_owned(),
+                status: "refreshed",
+                ingest: Some(ingest),
+            });
+            continue;
+        }
+        for entry in versions {
+            let due = store
+                .is_sync_due(entry, interval)
+                .map_err(|e| wiring::map_store_error(&e))?;
+            let ingest = if due {
+                Some(run_add_inner(
+                    config,
+                    url.as_str(),
+                    Some(&entry.version),
+                    Some(kind),
+                    fixture,
+                    None,
+                    true,
+                )?)
+            } else {
+                None
+            };
+            results.push(SyncEntry {
+                library: name.clone(),
+                version: entry.version.clone(),
+                status: if due { "refreshed" } else { "current" },
+                ingest,
+            });
+        }
+    }
+    Ok(SyncReport { results })
 }
 
 /// Runs `devdocs list`.

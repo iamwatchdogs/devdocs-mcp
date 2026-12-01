@@ -3,7 +3,7 @@ type: guide
 title: Ingest Pipeline (L1 + L2)
 description: The source adapters, the fetch guard, the license gate, the normalization and segmentation pipeline, dedup, the injection filter, and the refresh policy for devdocs.
 tags: [devdocs, ingest, llms-txt, git, openapi, html, segmentation]
-timestamp: 2026-11-29T16:55:00Z
+timestamp: 2026-12-01T10:46:18Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -267,6 +267,8 @@ Velocity-stratified, config-driven (research: architecture.md §L1). Defaults:
 | Everything else | 30 | explicit `devdocs sync` |
 
 - `devdocs sync` checks all approved sources against `refresh_days`, respects ETag/If-None-Match for HTTP sources, and skips anything unchanged by hash.
+- A source override takes precedence. A library in the current project lockfile uses the two-day class. A library returned by a search in the last 30 days uses the seven-day class; all other libraries use the 30-day class. The store records the library name and time, not the query text.
+- A successful check has its own timestamp, separate from `fetched_at`. The HTTP index validator applies only to that index: after a 304, sync fetches the index body again to discover links and fetches linked pages. It compares the complete corpus fingerprint before segmentation. Metadata and a changed generation publish in one transaction; an unchanged check verifies that the generation and license still permit the update.
 - Never refresh a source whose stored license state is below `approved_fetch`. The sync gate reads the store authority and runs the expiry sweep first. A terminal state (`denied`, `expired`, `revoked`) blocks sync; terminal sources emit `not_available` on direct queries and drop from search (docs/implementation/07 §License gate).
 - Every response carries `fetched_at`, so staleness is visible at answer time (research: architecture.md, risk table).
 

@@ -97,6 +97,9 @@ pub enum Command {
     Sync {
         /// Restrict the refresh to one library.
         library: Option<String>,
+        /// Replay recorded responses instead of using the network.
+        #[arg(long, value_name = "DIR")]
+        fixture: Option<PathBuf>,
     },
     /// List indexed libraries and versions (the discovery surface).
     List,
@@ -387,7 +390,10 @@ pub fn run(cli: &Cli) -> Result<(), Error> {
         } => run_symbol_command(cli, target, symbol, *cursor),
         Command::Mcp { transport } => run_mcp_command(cli, transport),
         Command::Eval { op } => run_eval_command(cli, op),
-        Command::Sync { .. } | Command::Db { .. } => print_placeholder(),
+        Command::Sync { library, fixture } => {
+            run_sync_command(cli, library.as_deref(), fixture.as_deref())
+        }
+        Command::Db { .. } => print_placeholder(),
     }
 }
 
@@ -464,6 +470,27 @@ fn run_add_command(
         print_line(&result)
     } else {
         write_stdout_line(&summarize_add(&result))
+    }
+}
+
+/// Runs `devdocs sync` and prints the refresh report.
+fn run_sync_command(
+    cli: &Cli,
+    library: Option<&str>,
+    fixture: Option<&std::path::Path>,
+) -> Result<(), Error> {
+    let config = Config::load(&overrides(cli))?;
+    let report = crate::commands::run_sync(&config, library, fixture)?;
+    if cli.json {
+        print_line(&report)
+    } else {
+        for item in &report.results {
+            write_stdout_line(&format!(
+                "{} {}: {}",
+                item.library, item.version, item.status
+            ))?;
+        }
+        Ok(())
     }
 }
 

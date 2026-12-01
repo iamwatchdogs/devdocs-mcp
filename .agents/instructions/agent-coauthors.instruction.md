@@ -1,0 +1,12 @@
+# Agent Co-Author Attribution
+
+Apply this procedure before every commit that includes agent-produced work, including instruction and registry changes. The orchestrator owns the final commit message. An implementer that makes a commit must follow the same procedure.
+
+1. Identify every harness and exact model that produced work in the commit. Use the full model identifier supplied by the runtime; do not infer a variant from a family name, alias, or another agent's model. If the exact identity is unavailable, stop before committing and ask for it.
+2. Read `.github/agent-coauthors.json` from the checkout. For each contributing pair, find the harness by its key and the exact model in its `models` array. Use its `name` and `email` verbatim. Do not add a duplicate harness or model.
+3. If a harness or model is missing, dispatch a fresh [co-author resolver](../subagents/agent-coauthor-resolver.md) with the cheapest available model. Give it only the exact missing harness and model and the registry path. Do not dispatch this subagent when all pairs are present.
+4. For a new harness, add its exact name, a verified GitHub-associated email or GitHub-provided no-reply address, and the exact model. For an existing harness, append only the missing exact model. Verify that the existing email is suitable before using it; a placeholder or an unverified address is not evidence of GitHub attribution. Use GitHub's [co-author instructions](https://docs.github.com/en/pull-requests/how-tos/commit-changes/creating-a-commit-with-multiple-authors) to check the attribution requirement. If the identity or email cannot be verified, stop and report the missing evidence; do not invent either.
+5. Commit the registry change separately before the task change. The registry commit also needs attribution: use the verified entry in the registry as staged in that commit. Then read the committed registry for the task commit. Never include unrelated registry edits without the user's authorization.
+6. Add one `Co-authored-by: <name> (<exact-model>) <email>` trailer for each contributing harness/model pair. Keep trailers together at the end of the message after a blank line. Attribute only agents that contributed to that commit.
+
+The registry is the source for attribution details, not proof that an existing address belongs to a GitHub account. When an existing entry is invalid, resolve it with verified evidence before using it; do not add a second entry for the same harness.

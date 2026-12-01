@@ -93,6 +93,7 @@ These apply to every task:
 | Async/Tokio code, SQLite access, or blocking work | `async-and-performance.instruction.md` |
 | Adding or upgrading a dependency, or feature gating | `dependency-discipline.instruction.md` |
 | Changing AGENTS.md, hooks, or the instruction layer | `agent-ready-repo.instruction.md` |
+| Preparing a commit with agent contributions | `agent-coauthors.instruction.md` |
 | Creating a pull request | `pr-creation.instruction.md` |
 | Reviewing review-bot comments on a PR (the user says "babysit the PR") | `pr-babysitting.instruction.md` |
 | The user says to implement a ticket or a GitHub issue | `ticket-workflow.instruction.md` |
@@ -128,7 +129,7 @@ Apply to every commit you make, always — read this before committing anything:
   ```
 
 - `<type>(<scope>)` is the Conventional Commits shape enforced by the commit-msg hook (§Environment). Omit the scope when the change spans multiple crates.
-- When an agent harness produced the change, credit the harness and the driving model as a `Co-authored-by:` trailer, in the `Harness (model) <email>` form above; keep one trailer per harness/model pair.
+- For every agent contribution, use the registry and procedure in `.agents/instructions/agent-coauthors.instruction.md` to add one `Co-authored-by:` trailer per harness/model pair.
 
 ### Using the design docs and keeping them in sync
 

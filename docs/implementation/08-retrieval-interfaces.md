@@ -3,7 +3,7 @@ type: guide
 title: Retrieval and Interfaces (L3 + L4)
 description: The hybrid retrieval pipeline, version resolution, budget enforcement, fallback ladder, the result shape, the full CLI contract, and the MCP adapter.
 tags: [devdocs, retrieval, cli, mcp, rrf, max-tokens]
-timestamp: 2026-11-30T12:00:00Z
+timestamp: 2026-12-01T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -122,7 +122,7 @@ The unified shape for CLI JSON and MCP structured output (research: retrieval-de
 
 ## Session dedup
 
-With `--session <id>` (and the `session` parameter on MCP `search_docs`), the search core excludes previously served content using the session's chunk-body and rendered-snippet hashes (docs/implementation/06 §Schema). Identical content from different chunks and identical non-empty snippets are served once per session. The first eligible match retains fused order.
+With `--session <id>` (and the `session` parameter on MCP `search_docs`), the search core excludes previously served content using the session's chunk-body and rendered-snippet hashes (docs/implementation/06 §Schema). Identical content from different chunks and identical non-empty snippets are served once per session. Metadata-only hits with empty snippets can repeat: their hidden text has not been served, so its hashes are not recorded. A later license upgrade can therefore expose that text. The first eligible match retains fused order.
 
 The cursor cuts the fused order before served content is removed. The budget pack operates only on eligible candidates, so `truncated` and `next_cursor` describe content that can still be served. If all candidates were served, search returns a successful empty envelope with no cursor. Session searches stream each retrieval rung from a stable snapshot and fuse the results in a private disk-backed temporary database. The fusion database is limited to 256 MiB; if it fills, the search returns an error and records no results. SQLite can use additional temporary space to sort full-text and symbol matches.
 

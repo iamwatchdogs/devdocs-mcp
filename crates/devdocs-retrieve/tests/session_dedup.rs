@@ -649,6 +649,10 @@ fn a_license_upgrade_makes_previously_hidden_text_available() {
     let hidden = run(&store, dir.path(), "routing", &plan);
     assert_eq!(hidden.results.len(), 1);
     assert_eq!(hidden.results[0].snippet, "");
+    let repeated = run(&store, dir.path(), "routing", &plan);
+    assert_eq!(repeated.results.len(), 1);
+    assert_eq!(repeated.results[0].snippet, "");
+    assert_eq!(served_sections(&hidden), served_sections(&repeated));
     conn.execute("UPDATE sources SET license_status = 'approved_snippet'", [])
         .unwrap();
     let visible = run(&store, dir.path(), "routing", &plan);

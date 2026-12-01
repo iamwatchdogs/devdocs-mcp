@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "harnesses": {
+    "codex": {
+      "name": "Codex",
+      "email": "noreply@openai.com",
+      "models": ["GPT-6.2-Sol", "GPT-6.2-Astra", "GPT-6.1-Terra", "GPT-6-Luna"]
+    },
+    "zcode": {
+      "name": "Zcode",
+      "email": "noreply@z.ai",
+      "models": ["GLM-5.3-Flash"]
+    },
+    "opencode": {
+      "name": "OpenCode",
+      "email": "opencode-agent[bot]@users.noreply.github.com",
+      "models": [
+        "Hy4-Flash-Free",
+        "Iceman-free",
+        "Tidepool-Alpha-free",
+        "DeepSeek-v4.1-Flash-Free",
+        "GLM-5.3-Flash",
+        "Mimo-v2.6-Flash-Free",
+        "Seaglass-Alpha-Free",
+        "Flint-40B-Free"
+      ]
+    }
+  }
+}

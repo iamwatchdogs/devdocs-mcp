@@ -206,7 +206,7 @@ Implemented with rmcp 3.12.0 (verified 2026-11-29. Official Rust SDK, used by Bl
 | `open_doc` | `ref` (string, required. Must come from `search_docs`), `max_tokens?` | One section, bounded |
 | `verify_doc` | `ref` (string, required) | `{"valid": bool, "content_hash": "..."}` |
 
-Tool annotations (MCP spec 2026-07-28. Untrusted hints, set honestly): `readOnlyHint = false` on all three tools (a read can record the expiry transition, docs/implementation/07 §Expiry sweep), `destructiveHint = false`, `idempotentHint = true` (a repeated sweep converges), `openWorldHint = false`.
+Tool annotations (MCP spec 2026-07-28. Untrusted hints, set honestly): `readOnlyHint = false` on all three tools (a read can record the expiry transition, docs/implementation/07 §Expiry sweep), `destructiveHint = false`, `idempotentHint = false` on `search_docs` (repeated session searches can record more content) and `true` on `open_doc` and `verify_doc` (a repeated sweep converges), `openWorldHint = false`.
 
 Server instructions text (kept short, discriminative. Description quality is a measured failure source, research: retrieval-design.md §3.6):
 
@@ -229,7 +229,7 @@ rmcp folds a clean stdin EOF and a stdin read error into the same `ServerInitial
 Gates:
 
 - The MCP path and the CLI path must produce identical results for the same query against the same DB, minus the `served_at` field, when both sides run with an empty project context. The gate runs the CLI in a clean cwd with no lockfiles; a CLI run from a directory with lockfiles can differ, because the CLI resolves versions from lockfiles (§Version resolution) and the MCP path never walks them (§MCP adapter). The gate lives in `devdocs/tests/mcp_contract.rs`: a 50-query corpus, each entry compared against the spawned CLI (research: architecture.md Phase 2 gate).
-- The tool surface stays under the 10%-of-context deferral threshold: three tools with compact schemas cost a few hundred tokens (research: interfaces.md §1). The compact `tools/list` JSON measured 2799 bytes. The schema test holds it under a 6000-byte ceiling.
+- The tool surface stays under the 10%-of-context deferral threshold: three tools with compact schemas cost a few hundred tokens (research: interfaces.md §1). The compact `tools/list` JSON measured 2800 bytes. The schema test holds it under a 6000-byte ceiling.
 
 ## Error codes
 

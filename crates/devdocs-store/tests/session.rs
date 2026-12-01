@@ -164,3 +164,46 @@ fn migration_preserves_existing_session_history() {
         .unwrap();
     assert_eq!(legacy, 1);
 }
+
+#[test]
+fn session_selection_records_hashes_and_isolates_sessions() {
+    let (_dir, store, _db, ids) = store_with_chunks(1);
+    let hash = [7_u8; 32];
+    let other = [8_u8; 32];
+    let result = store
+        .with_session("first", "now", &[hash, other], |seen, legacy| {
+            assert!(seen.is_empty());
+            assert!(!legacy);
+            (42, vec![(ids[0], vec![hash])])
+        })
+        .unwrap();
+    assert_eq!(result, 42);
+    assert!(store.has_session_hash("first", &hash).unwrap());
+    assert!(!store.has_session_hash("second", &hash).unwrap());
+    assert!(!store.is_legacy_session("first").unwrap());
+    store
+        .with_session("first", "later", &[hash, other], |seen, legacy| {
+            assert_eq!(seen.len(), 1);
+            assert!(seen.contains(&hash));
+            assert!(!legacy);
+            ((), vec![(ids[0], vec![hash])])
+        })
+        .unwrap();
+    assert_eq!(store.served_chunk_ids("first").unwrap(), vec![ids[0]]);
+}
+
+#[test]
+fn session_selection_reports_legacy_history() {
+    let (_dir, store, db, _ids) = store_with_chunks(0);
+    let conn = Connection::open(&db).unwrap();
+    conn.execute("INSERT INTO session_legacy(session_id) VALUES ('old')", [])
+        .unwrap();
+    assert!(store.is_legacy_session("old").unwrap());
+    store
+        .with_session("old", "now", &[], |seen, legacy| {
+            assert!(seen.is_empty());
+            assert!(legacy);
+            ((), vec![])
+        })
+        .unwrap();
+}

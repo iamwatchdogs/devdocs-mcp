@@ -660,3 +660,58 @@ fn a_license_upgrade_makes_previously_hidden_text_available() {
     assert_ne!(visible.results[0].snippet, "");
     assert_eq!(run(&store, dir.path(), "routing", &plan).results.len(), 0);
 }
+
+#[test]
+fn a_session_can_read_without_recording_returned_content() {
+    let (dir, store, _) = routing_store(2);
+    let mut plan = session_plan(8, Some("read-only"), None);
+    plan.record_session = false;
+    let first = run(&store, dir.path(), "routing", &plan);
+    let second = run(&store, dir.path(), "routing", &plan);
+    assert_eq!(first.results.len(), 2);
+    assert_eq!(served_sections(&first), served_sections(&second));
+    assert_eq!(store.served_chunk_ids("read-only").unwrap(), [] as [i64; 0]);
+}
+
+#[test]
+fn an_unknown_session_cursor_rejects_the_request_without_recording() {
+    let (dir, store, _) = routing_store(2);
+    let error = search(
+        &store,
+        &Query::new("routing", None, None),
+        dir.path(),
+        &session_plan(8, Some("bad-cursor"), Some(u64::MAX)),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains(&u64::MAX.to_string()));
+    assert_eq!(
+        store.served_chunk_ids("bad-cursor").unwrap(),
+        [] as [i64; 0]
+    );
+}
+
+#[test]
+fn a_session_version_filter_falls_back_when_no_version_matches() {
+    let (dir, store, _) = routing_store(2);
+    let plan = session_plan(8, Some("version-fallback"), None);
+    let result = search(
+        &store,
+        &Query::new("routing", None, Some("99.0.0")),
+        dir.path(),
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(result.results.len(), 2);
+}
+
+#[test]
+fn a_session_budget_keeps_the_first_result_and_marks_the_rest_truncated() {
+    let (dir, store, _) = routing_store(2);
+    let mut plan = session_plan(8, Some("budget"), None);
+    plan.max_tokens = 0;
+    let page = run(&store, dir.path(), "routing", &plan);
+    assert_eq!(page.results.len(), 1);
+    assert!(page.truncated);
+    assert!(page.next_cursor.is_some());
+    assert_eq!(store.served_chunk_ids("budget").unwrap().len(), 1);
+}

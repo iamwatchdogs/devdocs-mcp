@@ -3,7 +3,7 @@ type: guide
 title: Retrieval and Interfaces (L3 + L4)
 description: The hybrid retrieval pipeline, version resolution, budget enforcement, fallback ladder, the result shape, the full CLI contract, and the MCP adapter.
 tags: [devdocs, retrieval, cli, mcp, rrf, max-tokens]
-timestamp: 2026-12-01T00:00:00Z
+timestamp: 2026-12-01T10:46:18Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -128,7 +128,7 @@ The cursor cuts the fused order before served content is removed. The budget pac
 
 Sessions with history from before migration `0007` return a usage error because their earlier rendered snippets cannot be reconstructed. The error asks for a new session ID.
 
-The core selects results in a read snapshot, then checks the index revision and session history and records the selected page in one SQLite immediate transaction. A changed revision or session history causes a retry, so simultaneous CLI or MCP searches cannot serve the same content in one session. Both interfaces use the same core. Only packed results are recorded. Human CLI search displays metadata but does not record unseen snippet text; JSON search records the snippets it returns. Human search and open output include fetched time, adapter, and extractor for each result. A sessionless search reads and writes no trajectory state. `open`, `verify`, and `symbol` do not use sessions. Session history has no TTL or eviction in v1; session IDs never reach logs.
+The core selects results in a read snapshot, then checks the index revision and session history and records the selected page in one SQLite immediate transaction. A changed revision or session history causes a retry, so simultaneous CLI or MCP searches cannot serve the same content in one session. Both interfaces use the same core. Only packed results are recorded. Human CLI search displays metadata but does not record unseen snippet text; JSON search records the snippets it returns. Human search and open output include fetched time, adapter, and extractor for each result. A sessionless search reads and writes no trajectory state. A successful search records the names of returned libraries and the time for the refresh policy; it does not record query text. `open`, `verify`, and `symbol` do not use sessions. Session history has no TTL or eviction in v1; session IDs never reach logs.
 
 Ref derivation: `docs://<library>/v<version>/<page>@<path>[#<fragment>]` — the page part qualifies the served page and is optional. The page is the chunk's page URL path relative to the source root (the path component of the linked page URL after the authority); a chunk without a usable page URL derives the page-less form. A chunk with an empty section path (content before the first heading), and any path segment whose heading has no ASCII alphanumerics (non-ASCII or punctuation-only text slugs to empty), gets the placeholder segment `index` in its path — `docs://<library>/v<version>/index`. A symbol that slugs to empty leaves the fragment out.
 

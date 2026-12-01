@@ -2,9 +2,9 @@
 
 import contextlib
 import io
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 from regression_check import find_regressions, report_verdict
 

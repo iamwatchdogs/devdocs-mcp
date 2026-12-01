@@ -17,6 +17,7 @@ report; 2 — usage or structural error (a missing report, a malformed gate
 table, a table that does not carry exactly the expected gates).
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -115,6 +116,14 @@ def report_verdict(baseline_path, fresh_path):
             print(f"error: {label} gate table does not carry exactly the expected gates"
                   f" (missing={sorted(missing)}, unexpected={sorted(extra)})", file=sys.stderr)
             return 2
+
+    measured, _, status = fresh["Retrieval failures"]
+    zero_baseline = re.fullmatch(
+        r"0\.000 \(0/[1-9][0-9]*\) fresh vs 0\.000 baseline \(delta undefined\)", measured
+    )
+    if status == "INCONCLUSIVE" and not zero_baseline:
+        print("error: fresh Retrieval failures row cannot establish a regression verdict", file=sys.stderr)
+        return 2
 
     print(f"baseline: {baseline_path}")
     print(f"fresh:    {fresh_path}")

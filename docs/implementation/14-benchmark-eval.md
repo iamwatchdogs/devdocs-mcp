@@ -3,7 +3,7 @@ type: guide
 title: Benchmark and Eval Harness
 description: The golden-set format, the eval harness implementation, the gate metrics with thresholds, run artifacts, and the regression policy that wires the research benchmark protocol into devdocs.
 tags: [devdocs, eval, benchmark, golden-set, gates]
-timestamp: 2026-11-30T12:00:00Z
+timestamp: 2026-12-01T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -151,7 +151,7 @@ The implemented mechanics:
 2. A weekly scheduled workflow (cron) re-runs the suite as a canary: any failure fails `main`, and a gate-regression failure also files an issue. Scheduled runs are canaries, not PR checks.
 3. The fixture database is rebuilt from the committed recorded fixtures (`just eval-corpus`), fully offline, on every gate run.
 4. Real-network re-recording stays manual and labeled: `eval/fixtures/README.md` documents the recording and trim steps.
-5. The Retrieval-failures row remains INCONCLUSIVE when both the Phase 1 baseline and fresh failure rates are 0.000 (§Gate table): a relative improvement cannot be calculated from zero. An accepted INCONCLUSIVE or FAIL with a documented triage in the tracked report is never a license to widen a threshold. A new, comparable baseline with a nonzero failure rate is needed to measure a relative improvement; expanding the suite alone does not change the recorded Phase 1 baseline (§Scaling up). The current no-regression reference is the tracked Phase 2 report, `eval/reports/2026-11-29-pilot/report.md`.
+5. The Retrieval-failures row remains INCONCLUSIVE when both the Phase 1 baseline and fresh failure rates are 0.000 (§Gate table): a relative improvement cannot be calculated from zero. A fresh run whose Retrieval-failures row is INCONCLUSIVE for any other reason fails the regression check. An accepted INCONCLUSIVE or FAIL with a documented triage in the tracked report is never a license to widen a threshold. A new, comparable baseline with a nonzero failure rate is needed to measure a relative improvement; expanding the suite alone does not change the recorded Phase 1 baseline (§Scaling up). The current no-regression reference is the tracked Phase 2 report, `eval/reports/2026-11-29-pilot/report.md`.
 
 This reproduces Context7's benchmark loop locally: questions score the index, and bad content fails the gate before it serves (research: architecture.md §L3, context7-internals.md).
 

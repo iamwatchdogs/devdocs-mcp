@@ -65,14 +65,14 @@ fn parse_value(cell: &str) -> Option<BaselineFailureRate> {
     let Some(parenthetical) = cell.split_once('(').map(|(_, tail)| tail) else {
         return Some(BaselineFailureRate {
             rate: displayed,
-            ratio: decimal_ratio(cell),
+            ratio: Some(decimal_ratio(cell)?),
         });
     };
     let counts = parenthetical.split(')').next()?;
     if !counts.contains('/') {
         return Some(BaselineFailureRate {
             rate: displayed,
-            ratio: decimal_ratio(cell),
+            ratio: Some(decimal_ratio(cell)?),
         });
     }
     if !parenthetical.contains(')') {
@@ -229,6 +229,17 @@ mod tests {
     fn small_nonzero_counts_do_not_round_the_baseline_to_zero() {
         let report = "| Retrieval failures | 0.000 (1/5000) | −49% | 2 | FAIL |";
         assert_eq!(parse_failure_rate(report).unwrap().rate, 1.0 / 5000.0);
+    }
+
+    #[test]
+    fn unrepresentable_decimal_baselines_are_rejected() {
+        for value in [
+            format!("0.{}1", "0".repeat(38)),
+            format!("0.{}1", "0".repeat(400)),
+        ] {
+            let report = format!("| Retrieval failures | {value} | threshold | 2 | FAIL |");
+            assert_eq!(parse_failure_rate(&report), None, "{value}");
+        }
     }
 
     #[test]

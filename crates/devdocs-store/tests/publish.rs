@@ -1392,3 +1392,204 @@ fn fetched_at_is_rfc3339_utc() {
     let delta = parsed - OffsetDateTime::from_unix_timestamp(1_760_000_000).unwrap();
     assert!(delta.abs() < StdDuration::from_secs(1));
 }
+
+#[test]
+fn sync_metadata_follows_the_generation_and_unchanged_checks() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [7; 32],
+        etags: vec![("https://example.test/a".to_owned(), "\"one\"".to_owned())],
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "first")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    assert_eq!(saved.fingerprint, metadata.fingerprint);
+    assert_eq!(saved.etags, metadata.etags);
+    assert!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &metadata.fingerprint)
+            .unwrap()
+    );
+
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "second")], &metadata)
+        .unwrap();
+    assert!(matches!(
+        rig.store.publish_generation_with_sync_checked(
+            &src,
+            &[chunk(0, None, "stale")],
+            &metadata,
+            Some(saved.generation)
+        ),
+        Err(devdocs_store::StoreError::SyncGenerationChanged)
+    ));
+    assert!(
+        !rig.store
+            .record_unchanged_sync(&src, &saved, &metadata.fingerprint)
+            .unwrap()
+    );
+    rig.store
+        .publish_generation(&src, &[chunk(0, None, "third")])
+        .unwrap();
+    assert!(rig.store.sync_metadata(&src).unwrap().is_none());
+}
+
+#[test]
+fn sync_metadata_failure_rolls_back_content_and_refused_license_cannot_advance_check() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let mut metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [1; 32],
+        etags: Vec::new(),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    metadata.etags = vec![
+        ("same".to_owned(), "one".to_owned()),
+        ("same".to_owned(), "two".to_owned()),
+    ];
+    assert!(
+        rig.store
+            .publish_generation_with_sync(&src, &[chunk(0, None, "replacement")], &metadata)
+            .is_err()
+    );
+    assert_eq!(rig.store.sync_metadata(&src).unwrap().unwrap(), saved);
+    let id = rig
+        .store
+        .find_source(&src.library, &src.version)
+        .unwrap()
+        .unwrap();
+    assert!(
+        rig.store.source_chunks(id).unwrap()[0]
+            .text
+            .contains("original")
+    );
+    rig.conn
+        .execute("UPDATE sources SET license_status = 'revoked'", [])
+        .unwrap();
+    assert!(matches!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint),
+        Err(devdocs_store::StoreError::LicenseNotApproved {
+            status: LicenseStatus::Revoked
+        })
+    ));
+    assert_eq!(rig.store.sync_metadata(&src).unwrap().unwrap(), saved);
+}
+
+#[test]
+fn query_activity_tracks_only_the_most_recent_library_timestamp() {
+    let rig = rig();
+    let now = OffsetDateTime::now_utc();
+    rig.store.record_library_query_at("Next.js", now).unwrap();
+    rig.store
+        .record_library_query_at("next.js", now - time::Duration::days(60))
+        .unwrap();
+    assert!(
+        rig.store
+            .is_library_recently_queried("NEXT.JS", 30)
+            .unwrap()
+    );
+    assert!(!rig.store.is_library_recently_queried("other", 30).unwrap());
+}
+
+#[test]
+fn refresh_due_uses_last_successful_check_before_content_fetch_time() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    rig.store
+        .publish_generation(&src, &[chunk(0, None, "body")])
+        .unwrap();
+    let entry = rig.store.list_corpus().unwrap().remove(0);
+    assert!(rig.store.is_sync_due(&entry, 30).unwrap());
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [3; 32],
+        etags: Vec::new(),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "body")], &metadata)
+        .unwrap();
+    assert!(!rig.store.is_sync_due(&entry, 30).unwrap());
+    assert!(rig.store.is_sync_due(&entry, 0).unwrap());
+}
+
+#[test]
+fn inactive_source_is_due_even_after_a_recent_successful_check() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [4; 32],
+        etags: Vec::new(),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "body")], &metadata)
+        .unwrap();
+    let entry = rig.store.list_corpus().unwrap().remove(0);
+    assert!(!rig.store.is_sync_due(&entry, 30).unwrap());
+    rig.conn
+        .execute("UPDATE sources SET active = 0", [])
+        .unwrap();
+    assert!(rig.store.is_sync_due(&entry, 30).unwrap());
+}
+
+#[test]
+fn unchanged_sync_seeds_expiry_and_preserves_stored_authority() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let mut src = source(LicenseStatus::ApprovedIndex);
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [9; 32],
+        etags: Vec::new(),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "body")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    src.license_expires_at = Some("2000-01-01".to_owned());
+    assert!(matches!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint),
+        Err(devdocs_store::StoreError::ConfiguredExpiryPassed { .. })
+    ));
+    assert_eq!(rig.store.sync_metadata(&src).unwrap().unwrap(), saved);
+    src.license_expires_at = Some("2099-01-01".to_owned());
+    assert!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+            .unwrap()
+    );
+    let expiry = || {
+        rig.conn
+            .query_row("SELECT license_expires_at FROM sources", [], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(expiry().as_deref(), Some("2099-01-01"));
+    src.license_expires_at = Some("2098-01-01".to_owned());
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    assert!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+            .unwrap()
+    );
+    assert_eq!(expiry().as_deref(), Some("2099-01-01"));
+}

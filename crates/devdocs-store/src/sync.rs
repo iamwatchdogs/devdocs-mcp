@@ -1,0 +1,179 @@
+//! Durable refresh metadata for published source generations.
+
+use devdocs_model::{CorpusEntry, LicenseStatus, SourceRecord};
+use rusqlite::{OptionalExtension, params};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+use crate::{Store, StoreError};
+
+/// Validators and fingerprint belonging to one published source generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncMetadata {
+    /// Last successful check, distinct from the content fetch time.
+    pub checked_at: OffsetDateTime,
+    /// Hash of the complete prepared corpus before segmentation.
+    pub fingerprint: [u8; 32],
+    /// Entity tags keyed by their requested URL.
+    pub etags: Vec<(String, String)>,
+    /// Generation observed when metadata was read. Ignored on publish.
+    pub generation: i64,
+}
+
+pub(crate) fn source_id(
+    conn: &rusqlite::Connection,
+    src: &SourceRecord,
+) -> Result<Option<i64>, StoreError> {
+    Ok(conn.query_row(
+        "SELECT source_id FROM sources WHERE library = ?1 COLLATE NOCASE AND version = ?2 AND kind = ?3 AND origin_url = ?4",
+        params![src.library, src.version, src.kind.as_str(), src.origin_url.as_str()],
+        |row| row.get(0),
+    ).optional()?)
+}
+
+pub(crate) fn write_metadata(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    metadata: &SyncMetadata,
+) -> Result<(), StoreError> {
+    let checked_at = metadata
+        .checked_at
+        .to_offset(time::UtcOffset::UTC)
+        .format(&Rfc3339)?;
+    tx.execute("INSERT INTO sync_state(source_id, checked_at, fingerprint) VALUES (?1, ?2, ?3) ON CONFLICT(source_id) DO UPDATE SET checked_at = excluded.checked_at, fingerprint = excluded.fingerprint", params![id, checked_at, &metadata.fingerprint[..]])?;
+    tx.execute("DELETE FROM sync_etags WHERE source_id = ?1", [id])?;
+    for (url, etag) in &metadata.etags {
+        tx.execute(
+            "INSERT INTO sync_etags(source_id, url, etag) VALUES (?1, ?2, ?3)",
+            params![id, url, etag],
+        )?;
+    }
+    Ok(())
+}
+
+impl Store {
+    /// Reads the current generation, including sources without sync metadata.
+    pub fn source_generation(&self, src: &SourceRecord) -> Result<Option<i64>, StoreError> {
+        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        let Some(id) = source_id(&conn, src)? else {
+            return Ok(None);
+        };
+        Ok(conn
+            .query_row(
+                "SELECT generation FROM sources WHERE source_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Reads metadata for an active generation, if it has been captured.
+    pub fn sync_metadata(&self, src: &SourceRecord) -> Result<Option<SyncMetadata>, StoreError> {
+        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        let Some(id) = source_id(&conn, src)? else {
+            return Ok(None);
+        };
+        let row: Option<(String, Vec<u8>, i64)> = conn.query_row(
+            "SELECT s.checked_at, s.fingerprint, src.generation FROM sync_state s JOIN sources src ON src.source_id = s.source_id WHERE s.source_id = ?1 AND src.active = 1", [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        let Some((checked_at, fingerprint, generation)) = row else {
+            return Ok(None);
+        };
+        let fingerprint: [u8; 32] = fingerprint
+            .try_into()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut statement =
+            conn.prepare("SELECT url, etag FROM sync_etags WHERE source_id = ?1 ORDER BY url")?;
+        let etags = statement
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(SyncMetadata {
+            checked_at: OffsetDateTime::parse(&checked_at, &Rfc3339)?,
+            fingerprint,
+            etags,
+            generation,
+        }))
+    }
+
+    /// Records an unchanged check only if the observed generation and license remain valid.
+    /// Returns false when another publish won the race.
+    pub fn record_unchanged_sync(
+        &self,
+        src: &SourceRecord,
+        metadata: &SyncMetadata,
+        expected_fingerprint: &[u8; 32],
+    ) -> Result<bool, StoreError> {
+        if &metadata.fingerprint != expected_fingerprint {
+            return Ok(false);
+        }
+        let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let states = crate::license::read_license_states(&tx, &src.library)?;
+        if let Some(status) = states.into_iter().find(|s| !s.allows_fetch()) {
+            return Err(StoreError::LicenseNotApproved { status });
+        }
+        let Some(id) = source_id(&tx, src)? else {
+            return Ok(false);
+        };
+        let expired: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sources WHERE library = ?1 COLLATE NOCASE AND license_expires_at IS NOT NULL AND license_expires_at <= date('now'))", [&src.library], |r| r.get(0))?;
+        if expired {
+            return Err(StoreError::LicenseNotApproved {
+                status: LicenseStatus::Expired,
+            });
+        }
+        let matches: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sources src JOIN sync_state s ON s.source_id = src.source_id WHERE src.source_id = ?1 AND src.active = 1 AND src.generation = ?2 AND s.fingerprint = ?3)", params![id, metadata.generation, &expected_fingerprint[..]], |r| r.get(0))?;
+        if !matches {
+            return Ok(false);
+        }
+        crate::publish::refuse_passed_configured_seed(&tx, src)?;
+        tx.execute(
+            "UPDATE sources SET license_expires_at = COALESCE(license_expires_at, \
+             (SELECT MAX(license_expires_at) FROM sources WHERE library = ?1 COLLATE NOCASE), ?2), \
+             commit_sha = ?3, license = ?4, generation = generation + 1 \
+             WHERE source_id = ?5",
+            params![
+                src.library,
+                src.license_expires_at,
+                src.commit_sha,
+                src.license,
+                id
+            ],
+        )?;
+        write_metadata(&tx, id, metadata)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Records a library query without retaining the query text or session.
+    pub fn record_library_query(&self, library: &str) -> Result<(), StoreError> {
+        self.record_library_query_at(library, OffsetDateTime::now_utc())
+    }
+
+    /// Records a library query at a supplied time.
+    pub fn record_library_query_at(
+        &self,
+        library: &str,
+        at: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        let at = at.to_offset(time::UtcOffset::UTC).format(&Rfc3339)?;
+        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        conn.execute("INSERT INTO library_activity(library, queried_at) VALUES (?1, ?2) ON CONFLICT(library) DO UPDATE SET queried_at = CASE WHEN julianday(excluded.queried_at) > julianday(queried_at) THEN excluded.queried_at ELSE queried_at END", params![library, at])?;
+        Ok(())
+    }
+
+    /// Reports whether a library was queried within the given number of days.
+    pub fn is_library_recently_queried(
+        &self,
+        library: &str,
+        days: u32,
+    ) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM library_activity WHERE library = ?1 COLLATE NOCASE AND julianday(queried_at) >= julianday('now') - ?2)", params![library, days], |r| r.get(0))?)
+    }
+
+    /// Reports whether an indexed source is due for a refresh.
+    pub fn is_sync_due(&self, source: &CorpusEntry, days: u32) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        Ok(conn.query_row("SELECT CASE WHEN src.active = 0 THEN 1 ELSE COALESCE(julianday('now') - julianday(COALESCE(sync.checked_at, src.fetched_at)) >= ?5, 1) END FROM sources src LEFT JOIN sync_state sync ON sync.source_id = src.source_id WHERE src.library = ?1 COLLATE NOCASE AND src.version = ?2 AND src.kind = ?3 AND src.origin_url = ?4", params![source.library, source.version, source.kind, source.origin_url, days], |r| r.get(0)).optional()?.unwrap_or(true))
+    }
+}

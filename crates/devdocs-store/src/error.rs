@@ -15,6 +15,10 @@ pub enum StoreError {
     #[error("database changed during search; retry the query")]
     SnapshotChanged,
 
+    /// A source generation changed while a sync was in progress.
+    #[error("source changed during sync; retry the sync")]
+    SyncGenerationChanged,
+
     /// A SQLite call failed.
     #[error("sqlite call failed: {0}")]
     Sql(#[from] rusqlite::Error),
@@ -136,6 +140,10 @@ pub enum StoreError {
     /// The fetched-at instant could not be formatted as RFC 3339.
     #[error("timestamp formatting failed: {0}")]
     Timestamp(#[from] time::error::Format),
+
+    /// A stored timestamp was invalid.
+    #[error("stored timestamp is invalid: {0}")]
+    TimestampParse(#[from] time::error::Parse),
 
     /// The store mutex was poisoned by a panic in an earlier operation.
     #[error("store mutex poisoned by an earlier panic")]

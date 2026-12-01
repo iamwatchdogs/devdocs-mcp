@@ -10,6 +10,9 @@ use rusqlite::Connection;
 const SCHEMA_OBJECTS: &[(&str, &str)] = &[
     ("table", "meta"),
     ("table", "sources"),
+    ("table", "sync_state"),
+    ("table", "sync_etags"),
+    ("table", "library_activity"),
     ("table", "chunks"),
     ("table", "symbols"),
     ("table", "session_trajectory"),
@@ -78,6 +81,7 @@ fn fresh_database_reaches_the_latest_version_with_all_objects() {
             (6, "0006_chunk_extractor".to_owned()),
             (7, "0007_session_hashes".to_owned()),
             (8, "0008_search_revision".to_owned()),
+            (9, "0009_sync".to_owned()),
         ]
     );
 
@@ -95,7 +99,7 @@ fn fresh_database_reaches_the_latest_version_with_all_objects() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
 
     // The page-url column exists on chunks.
     assert!(
@@ -148,7 +152,7 @@ fn re_migrating_an_up_to_date_database_applies_nothing() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
     let created_after: String = conn
         .query_row(
             "SELECT value FROM meta WHERE key = 'schema_created_at'",

@@ -18,6 +18,7 @@ mod search;
 mod session;
 mod spill;
 mod store;
+mod sync;
 
 pub use error::StoreError;
 pub use hash::{canonical_body, content_hash, fast_hash};
@@ -31,3 +32,4 @@ pub use search::{FtsScope, Hit, SymbolMatch, SymbolScope};
 pub use session::SessionClaim;
 pub use spill::FusionSpill;
 pub use store::{Store, StoreOptions};
+pub use sync::SyncMetadata;

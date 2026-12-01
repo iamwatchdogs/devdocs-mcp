@@ -289,3 +289,84 @@ async fn wire_ingest_publishes_symbols_idempotently() {
         "republish leaves symbol rows unchanged"
     );
 }
+
+#[tokio::test]
+async fn sync_revalidates_index_checks_linked_pages_and_keeps_old_generation_on_failure() {
+    use wiremock::matchers::header;
+
+    let server = MockServer::start().await;
+    Mock::given(path("/llms.txt"))
+        .and(header("if-none-match", "\"index-v1\""))
+        .respond_with(ResponseTemplate::new(304))
+        .expect(3)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/llms.txt"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "\"index-v1\"")
+                .set_body_string(INDEX),
+        )
+        .mount(&server)
+        .await;
+    let page = Mock::given(path("/intro.md"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(INTRO))
+        .mount_as_scoped(&server)
+        .await;
+    let index_url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let config = config(index_url.as_str());
+    let guard = test_guard(&config);
+    let (_db, store) = store();
+    let job = IngestJob::new(&config, &guard, None);
+    job.run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    let unchanged = job
+        .clone()
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(unchanged.events.not_modified_responses, 1);
+    assert_eq!(unchanged.events.unchanged_sources, 1);
+
+    drop(page);
+    let changed = Mock::given(path("/intro.md"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("# Intro\n\nPlatypuses use this SDK.\n"),
+        )
+        .mount_as_scoped(&server)
+        .await;
+    let updated = job
+        .clone()
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(updated.events.not_modified_responses, 1);
+    assert_eq!(updated.events.unchanged_sources, 0);
+    assert_ne!(
+        store
+            .search_fts(&devdocs_store::build_match_query("platypuses"), 10)
+            .unwrap()
+            .len(),
+        0
+    );
+
+    drop(changed);
+    mount_status(&server, "/intro.md", 500).await;
+    assert!(
+        job.with_sync()
+            .run(Arc::clone(&store), &index_url, "acme", "1.0")
+            .await
+            .is_err()
+    );
+    assert_ne!(
+        store
+            .search_fts(&devdocs_store::build_match_query("platypuses"), 10)
+            .unwrap()
+            .len(),
+        0
+    );
+}

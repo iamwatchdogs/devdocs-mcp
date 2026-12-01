@@ -237,3 +237,46 @@ async fn get_serves_an_ipv6_literal_url() {
     let (body, _) = test_guard(1024, 5_000, 3).get(&url).await.unwrap();
     assert_eq!(body.as_ref(), b"ipv6 body");
 }
+
+#[tokio::test]
+async fn conditional_get_sends_the_entity_tag_and_accepts_not_modified() {
+    use wiremock::matchers::header;
+
+    let server = MockServer::start().await;
+    Mock::given(path("/llms.txt"))
+        .and(header("if-none-match", "W/\"version-1\""))
+        .respond_with(ResponseTemplate::new(304).insert_header("ETag", "W/\"version-1\""))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let result = test_guard(1024, 5_000, 3)
+        .get_conditional(&url, Some("W/\"version-1\""))
+        .await
+        .unwrap();
+    assert_eq!(result.status.as_u16(), 304);
+    assert_eq!(result.etag.as_deref(), Some("W/\"version-1\""));
+    assert!(result.body.is_empty());
+}
+
+#[tokio::test]
+async fn conditional_validator_is_not_forwarded_to_redirect_target() {
+    use wiremock::matchers::header_exists;
+
+    let server = MockServer::start().await;
+    mount_redirect(&server, "/old", "/new").await;
+    Mock::given(path("/new"))
+        .and(header_exists("if-none-match"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    mount_ok(&server, "/new", "new content").await;
+    let url = url::Url::parse(&format!("{}/old", server.uri())).unwrap();
+    let result = test_guard(1024, 5_000, 3)
+        .get_conditional(&url, Some("\"old\""))
+        .await
+        .unwrap();
+    assert_eq!(result.url.path(), "/new");
+    assert_eq!(result.body.as_ref(), b"new content");
+}

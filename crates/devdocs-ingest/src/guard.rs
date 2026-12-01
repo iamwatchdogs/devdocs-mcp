@@ -246,6 +246,21 @@ impl GuardPolicy {
     }
 }
 
+/// A guarded HTTP response, including its conditional validator.
+#[derive(Debug)]
+pub struct GuardResponse {
+    /// Response body; empty for a 304.
+    pub body: bytes::Bytes,
+    /// Final URL after redirects.
+    pub url: Url,
+    /// Link relation header values.
+    pub link_headers: Vec<String>,
+    /// HTTP status.
+    pub status: reqwest::StatusCode,
+    /// Entity tag returned by the final response.
+    pub etag: Option<String>,
+}
+
 /// The fetch guard: one configured client-side policy plus the pinned
 /// resolution and connect-time checks (docs/13 §M3 binding sketch:
 /// `FetchGuard { client(), check(&Url), get(&Url) }`).
@@ -352,6 +367,22 @@ impl FetchGuard {
         &self,
         url: &Url,
     ) -> Result<(bytes::Bytes, Url, Vec<String>, reqwest::StatusCode), GuardError> {
+        let response = self.get_conditional(url, None).await?;
+        Ok((
+            response.body,
+            response.url,
+            response.link_headers,
+            response.status,
+        ))
+    }
+
+    /// Fetches a representation with an optional entity tag. A 304 is
+    /// returned only for a conditional request; all guard checks still apply.
+    pub async fn get_conditional(
+        &self,
+        url: &Url,
+        etag: Option<&str>,
+    ) -> Result<GuardResponse, GuardError> {
         self.check(url)?;
         // One deadline spans the DNS lookup and the request: the lookup
         // spends from it, and the request gets only the time left
@@ -359,7 +390,7 @@ impl FetchGuard {
         let deadline = Instant::now() + self.timeout;
         let pinned = self.resolve_pinned(url, deadline).await?;
 
-        let client = self.build_pinned_client(url, pinned)?;
+        let client = self.build_pinned_client(url, pinned, etag.is_some())?;
 
         // The request spends only the budget left after the lookup; an
         // exhausted budget refuses before any connection attempt.
@@ -367,12 +398,11 @@ impl FetchGuard {
         if remaining.is_zero() {
             return Err(GuardError::Timeout);
         }
-        let response = client
-            .get(url.clone())
-            .timeout(remaining)
-            .send()
-            .await
-            .map_err(map_transport)?;
+        let mut request = client.get(url.clone()).timeout(remaining);
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        let response = request.send().await.map_err(map_transport)?;
         self.verify_connect_time(&response, pinned, url)?;
 
         // The status and size checks run on the response of the last hop, so
@@ -380,13 +410,28 @@ impl FetchGuard {
         // URL because `final_url` equals it.
         let final_url = response.url().clone();
         let status = response.status();
-        if !status.is_success() {
+        if etag.is_some() && status.is_redirection() && status != reqwest::StatusCode::NOT_MODIFIED
+        {
+            // Validators apply to one URL and cannot follow a redirect.
+            return tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                Box::pin(self.get_conditional(url, None)),
+            )
+            .await
+            .map_err(|_| GuardError::Timeout)?;
+        }
+        if !(status.is_success() || etag.is_some() && status == reqwest::StatusCode::NOT_MODIFIED) {
             return Err(GuardError::Http {
                 url: final_url.to_string(),
                 status,
             });
         }
 
+        let response_etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         // The byte cap applies to decompressed bytes: with the gzip feature
         // on, `chunk` yields the decompressed stream
         // (docs/implementation/09 invariant 6).
@@ -410,7 +455,13 @@ impl FetchGuard {
             .iter()
             .filter_map(|value| value.to_str().ok().map(str::to_owned))
             .collect();
-        Ok((bytes::Bytes::from(body), final_url, link_headers, status))
+        Ok(GuardResponse {
+            body: bytes::Bytes::from(body),
+            url: final_url,
+            link_headers,
+            status,
+            etag: response_etag,
+        })
     }
 
     /// Builds the client pinned to `pinned`: ambient proxies off, every
@@ -421,6 +472,7 @@ impl FetchGuard {
         &self,
         url: &Url,
         pinned: IpAddr,
+        conditional: bool,
     ) -> Result<reqwest::Client, GuardError> {
         let port = url.port_or_known_default().unwrap_or(443);
         reqwest::Client::builder()
@@ -430,7 +482,11 @@ impl FetchGuard {
             // hostnames itself, which would bypass the pinned resolver
             // (docs/implementation/09 invariant 3).
             .no_proxy()
-            .redirect(self.redirect_policy())
+            .redirect(if conditional {
+                reqwest::redirect::Policy::none()
+            } else {
+                self.redirect_policy()
+            })
             .dns_resolver(PinnedResolver {
                 allow_loopback_for_tests: self.policy.allow_loopback_for_tests,
             })

@@ -615,3 +615,47 @@ async fn git_fixture_replay_publishes_a_matching_commit_pin() {
     );
     assert_commit_provenance(&replay_store, &url, &repo.tag_sha);
 }
+
+#[tokio::test]
+async fn sync_updates_commit_when_git_documents_are_unchanged() {
+    let repo_dir = tempdir().unwrap();
+    let repo = docs_repo(repo_dir.path()).unwrap();
+    let url = repo_url(&repo.work_dir);
+    let config = config(&url);
+    let fixture_dir = tempdir().unwrap();
+    git_fixture(&repo, fixture_dir.path());
+    let guard = guard(&config);
+    let store = store();
+    let run = IngestJob::new(&config, &guard, None).with_git_fixture(fixture_dir.path());
+    run.run_git(
+        Arc::clone(&store),
+        &url,
+        "acme",
+        "v1.0.0",
+        GitPin::from("v1.0.0"),
+        repo_dir.path(),
+    )
+    .await
+    .unwrap();
+    let moved_sha = "1111111111111111111111111111111111111111";
+    std::fs::write(
+        fixture_dir.path().join("commit-sha"),
+        format!("{moved_sha}\n"),
+    )
+    .unwrap();
+    let outcome = run
+        .with_sync()
+        .run_git(
+            Arc::clone(&store),
+            &url,
+            "acme",
+            "v1.0.0",
+            GitPin::from("v1.0.0"),
+            repo_dir.path(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.events.unchanged_sources, 1);
+    assert_eq!(outcome.chunks, 0);
+    assert_commit_provenance(&store, &url, moved_sha);
+}

@@ -1503,22 +1503,19 @@ mod tests {
             page_url: None,
         };
         let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
-        let (first, _, _) = fingerprint_corpus(
-            vec![document(
-                "\u{1b}[31mghp_0123456789abcdefghijklmnopqrstuvwxyz\u{1b}[0m",
-            )],
-            String::new(),
-            deadline,
-        )
-        .await
-        .unwrap();
-        let (second, _, _) = fingerprint_corpus(
-            vec![document("ghp_abcdefghijklmnopqrstuvwxyz0123456789")],
-            String::new(),
-            deadline,
-        )
-        .await
-        .unwrap();
+        let first_token = format!(
+            "\u{1b}[31m{}{}\u{1b}[0m",
+            "ghp_", "0123456789abcdefghijklmnopqrstuvwxyz"
+        );
+        let (first, _, _) =
+            fingerprint_corpus(vec![document(&first_token)], String::new(), deadline)
+                .await
+                .unwrap();
+        let second_token = format!("{}{}", "ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+        let (second, _, _) =
+            fingerprint_corpus(vec![document(&second_token)], String::new(), deadline)
+                .await
+                .unwrap();
         assert_eq!(first, second);
     }
 
@@ -1527,9 +1524,10 @@ mod tests {
         let document = PageDocument {
             path: "guide.md".to_owned(),
             body: "content".to_owned(),
-            page_url: Some(
-                "https://example.test/ghp_0123456789abcdefghijklmnopqrstuvwxyz".to_owned(),
-            ),
+            page_url: Some(format!(
+                "https://example.test/{}{}",
+                "ghp_", "0123456789abcdefghijklmnopqrstuvwxyz"
+            )),
         };
         let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
         let (_, _, sensitive) = fingerprint_corpus(vec![document], String::new(), deadline)

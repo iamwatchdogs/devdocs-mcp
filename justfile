@@ -231,10 +231,11 @@ coverage-gate:
 
 # Check the workspace against the MSRV toolchain.
 msrv:
-    @if rustup toolchain list | grep -q '^1\.90'; then \
-        cargo +1.90.0 check --workspace --all-targets --locked; \
+    @if rustup toolchain list | grep -q '^1\.100'; then \
+        cargo +1.100.1 check --workspace --all-targets --locked; \
+        cargo +1.100.1 check --locked -p devdocs --no-default-features --features embeddings --all-targets; \
     else \
-        echo "MSRV toolchain 1.90.0 missing: rustup toolchain install 1.90.0"; \
+        echo "MSRV toolchain 1.100.1 missing: rustup toolchain install 1.100.1"; \
         exit 1; \
     fi
 

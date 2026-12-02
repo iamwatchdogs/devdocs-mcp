@@ -84,7 +84,7 @@ pub fn run_search(
 pub(crate) fn ensure_embeddings_runtime(config: &Config) -> Result<(), Error> {
     #[cfg(feature = "embeddings")]
     if config.index.embeddings {
-        devdocs_store::init_ort_environment().map_err(|e| wiring::map_store_error(&e))?;
+        let _ = devdocs_store::init_ort_environment().map_err(|e| wiring::map_store_error(&e))?;
     }
     #[cfg(not(feature = "embeddings"))]
     let _ = config;

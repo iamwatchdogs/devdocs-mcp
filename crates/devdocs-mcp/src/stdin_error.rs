@@ -117,7 +117,7 @@ mod tests {
             slot: Arc::clone(&slot),
         };
         // Manual polling: `Waker::noop` is stable since 1.85, inside the
-        // 1.90 MSRV.
+        // 1.100.1 MSRV.
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
         let mut buf = [0_u8; 8];

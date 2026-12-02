@@ -11,9 +11,9 @@
 //! - `ort::init_from` stores the loaded `Library` in a `OnceLock` using
 //!   `get_or_try_init`, which does not cache failures.
 //! - `EnvironmentBuilder::build()` stores only a `Weak` in `ort`'s global
-//!   `CURRENT_ENV` slot and rejects subsequent `.build()` calls. Keeping the
-//!   built [`Environment`] in `ORT_ENV` preserves the process-wide handle and
-//!   makes repeated initialization calls idempotent.
+//!   `CURRENT_ENV` slot and rejects subsequent `.build()` calls. Store the
+//!   built [`Environment`] in `ORT_ENV` to keep the process-wide handle and
+//!   return clones to callers such as `fastembed`.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -87,8 +87,8 @@ pub fn resolve_ort_library_path(
 }
 
 /// Resolves the ONNX Runtime library path from the process environment and
-/// initializes the global ONNX Runtime environment.
-pub fn init_ort_environment() -> Result<(), StoreError> {
+/// returns the shared ONNX Runtime environment.
+pub fn init_ort_environment() -> Result<Environment, StoreError> {
     let env_override = std::env::var_os("ORT_DYLIB_PATH");
     let current_exe = std::env::current_exe().ok();
     let current_dir = std::env::current_dir().ok();
@@ -100,14 +100,16 @@ pub fn init_ort_environment() -> Result<(), StoreError> {
     init_ort_environment_from(&path)
 }
 
-/// Initializes the global ONNX Runtime environment from `path`.
+/// Initializes the global ONNX Runtime environment from `path` and returns
+/// a shared handle.
 ///
-/// Repeated calls after a successful initialization succeed without re-building
-/// the global environment. Failed attempts are never cached.
-pub fn init_ort_environment_from(path: &Path) -> Result<(), StoreError> {
+/// Repeated calls after initialization return clones of the cached handle
+/// for `fastembed::InitOptions::with_environment`. Failed attempts are not
+/// cached.
+pub fn init_ort_environment_from(path: &Path) -> Result<Environment, StoreError> {
     let mut guard = ORT_ENV.lock().map_err(|_| StoreError::LockPoisoned)?;
-    if guard.is_some() {
-        return Ok(());
+    if let Some(env) = guard.as_ref() {
+        return Ok(env.clone());
     }
 
     let cwd = if path.is_absolute() {
@@ -133,8 +135,8 @@ pub fn init_ort_environment_from(path: &Path) -> Result<(), StoreError> {
                 abs_path.display()
             ))
         })?;
-    *guard = Some(env);
-    Ok(())
+    *guard = Some(env.clone());
+    Ok(env)
 }
 
 fn make_absolute(

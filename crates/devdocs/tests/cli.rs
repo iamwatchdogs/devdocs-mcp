@@ -1759,6 +1759,31 @@ fn sync_ingests_a_registered_source_and_skips_it_until_due() {
     assert_eq!(second["results"][0]["status"], "current");
 }
 
+#[test]
+fn sync_prints_human_readable_refresh_status() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let db = env.root.join("sync-text.db");
+    let args = [
+        "sync",
+        "acme",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(stdout.trim(), "acme latest: refreshed");
+
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(stdout.trim(), "acme latest: current");
+}
+
 /// An explicit zero-day interval forces a check on each run.
 #[test]
 fn sync_refresh_override_takes_precedence() {

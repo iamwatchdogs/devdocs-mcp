@@ -142,6 +142,50 @@ fn add_git_tag_pin_publishes_and_list_shows_commit_sha() {
     assert_list_report(&list, &repo.tag_sha);
 }
 
+#[test]
+fn sync_git_requires_an_indexed_pin_and_refreshes_it() {
+    let env = Env::new();
+    let repo_dir = env.root.join("repo");
+    std::fs::create_dir_all(&repo_dir).expect("repo dir");
+    let repo = docs_repo(&repo_dir).expect("fixture repo");
+    let url = repo_url(&repo.work_dir);
+    let config = write_git_config(&env, &url);
+    let body = std::fs::read_to_string(&config).expect("config");
+    std::fs::write(&config, format!("{body}refresh_days = 0\n")).expect("config written");
+    let db = env.root.join("docs.db");
+    let config_path = config.to_str().expect("config path");
+    let db_path = db.to_str().expect("db path");
+    let sync_args = ["sync", "--json", "--config", config_path, "--db", db_path];
+
+    let (code, stdout, stderr) = output(env.cmd(), &sync_args);
+    assert_eq!(code, 1, "stdout: {stdout} stderr: {stderr}");
+    assert!(stderr.contains("no indexed git pin"), "stderr: {stderr}");
+
+    let (code, stdout, stderr) = output(
+        env.cmd(),
+        &[
+            "add",
+            &url,
+            "--version",
+            "v1.0.0",
+            "--kind",
+            "git",
+            "--json",
+            "--config",
+            config_path,
+            "--db",
+            db_path,
+        ],
+    );
+    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
+    let (code, stdout, stderr) = output(env.cmd(), &sync_args);
+    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    assert_eq!(report["results"][0]["version"], "v1.0.0");
+    assert_eq!(report["results"][0]["status"], "refreshed");
+    assert_eq!(report["results"][0]["ingest"]["commit_sha"], repo.tag_sha);
+}
+
 /// A git add without `--version` has no pin to resolve: usage error, no
 /// database.
 #[test]

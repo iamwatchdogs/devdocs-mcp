@@ -573,22 +573,7 @@ pub fn run_sync(
             return Err(error);
         }
         let kind = source.kind.as_deref().unwrap_or("llms_txt");
-        let is_core = project
-            .deps
-            .iter()
-            .any(|dep| dep.library.eq_ignore_ascii_case(name));
-        let interval = if let Some(days) = source.refresh_days {
-            days
-        } else if is_core {
-            CORE_REFRESH_DAYS
-        } else if store
-            .is_library_recently_queried(name, QUERY_ACTIVITY_DAYS)
-            .map_err(|e| wiring::map_store_error(&e))?
-        {
-            ACTIVE_REFRESH_DAYS
-        } else {
-            OTHER_REFRESH_DAYS
-        };
+        let interval = refresh_interval(source, name, &project, &store)?;
         let versions: Vec<_> = corpus
             .iter()
             .filter(|entry| {
@@ -639,6 +624,30 @@ pub fn run_sync(
         }
     }
     Ok(SyncReport { results })
+}
+
+fn refresh_interval(
+    source: &SourceConfig,
+    name: &str,
+    project: &devdocs_retrieve::resolver::ProjectContext,
+    store: &Store,
+) -> Result<u32, Error> {
+    if let Some(days) = source.refresh_days {
+        Ok(days)
+    } else if project
+        .deps
+        .iter()
+        .any(|dep| dep.library.eq_ignore_ascii_case(name))
+    {
+        Ok(CORE_REFRESH_DAYS)
+    } else if store
+        .is_library_recently_queried(name, QUERY_ACTIVITY_DAYS)
+        .map_err(|e| wiring::map_store_error(&e))?
+    {
+        Ok(ACTIVE_REFRESH_DAYS)
+    } else {
+        Ok(OTHER_REFRESH_DAYS)
+    }
 }
 
 /// Runs `devdocs list`.

@@ -112,47 +112,75 @@ impl Store {
         }
 
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let count = sweep_expired_in(&tx, now)?;
+        tx.commit().map_err(StoreError::Sql)?;
+        Ok(count)
+    }
+}
 
-        let mut statement = tx.prepare(
-            "SELECT source_id, library, license_status FROM sources \
+pub(crate) fn sweep_expired_in(
+    tx: &rusqlite::Transaction<'_>,
+    now: &str,
+) -> Result<usize, StoreError> {
+    let mut statement = tx.prepare(
+        "SELECT source_id, library, license_status FROM sources \
              WHERE license_expires_at IS NOT NULL AND license_expires_at <= ?1 \
              AND license_status NOT IN ('expired', 'denied', 'revoked')",
-        )?;
-        let due: Vec<(i64, String, String)> = statement
-            .query_map(params![now], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .map_err(StoreError::Sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(StoreError::Sql)?;
-        drop(statement);
+    )?;
+    let due: Vec<(i64, String, String)> = statement
+        .query_map(params![now], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(StoreError::Sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::Sql)?;
+    drop(statement);
 
-        for (source_id, library, from) in &due {
-            let Some(from) = LicenseStatus::parse(from) else {
-                return Err(rusqlite::Error::FromSqlConversionFailure(
-                    2,
-                    rusqlite::types::Type::Text,
-                    format!("unknown license status {from:?}").into(),
-                )
-                .into());
-            };
-            tx.execute(
-                "UPDATE sources SET license_status = 'expired' WHERE source_id = ?1",
-                params![source_id],
+    for (source_id, library, from) in &due {
+        let Some(from) = LicenseStatus::parse(from) else {
+            return Err(rusqlite::Error::FromSqlConversionFailure(
+                2,
+                rusqlite::types::Type::Text,
+                format!("unknown license status {from:?}").into(),
             )
-            .map_err(StoreError::Sql)?;
-            append_audit(
-                &tx,
-                library,
-                from.as_str(),
-                LicenseStatus::Expired.as_str(),
-                AUTO_EXPIRY_OPERATOR,
-                None,
-            )?;
-        }
-        tx.commit().map_err(StoreError::Sql)?;
-        Ok(due.len())
+            .into());
+        };
+        tx.execute(
+            "UPDATE sources SET license_status = 'expired' WHERE source_id = ?1",
+            params![source_id],
+        )
+        .map_err(StoreError::Sql)?;
+        append_audit(
+            tx,
+            library,
+            from.as_str(),
+            LicenseStatus::Expired.as_str(),
+            AUTO_EXPIRY_OPERATOR,
+            None,
+        )?;
     }
+    Ok(due.len())
+}
+
+pub(crate) fn withdraw_expired_library(
+    tx: &rusqlite::Transaction<'_>,
+    library: &str,
+) -> Result<bool, StoreError> {
+    let now = OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?;
+    let expired: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sources WHERE library = ?1 COLLATE NOCASE \
+         AND license_expires_at IS NOT NULL AND license_expires_at <= ?2)",
+        params![library, now],
+        |row| row.get(0),
+    )?;
+    if expired {
+        sweep_expired_in(tx, &now)?;
+        tx.execute(
+            "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
+            [library],
+        )?;
+    }
+    Ok(expired)
 }
 
 impl Store {

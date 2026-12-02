@@ -163,21 +163,6 @@ impl Store {
         let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        if let GenerationGuard::Exact(expected) = expected_generation {
-            let actual = if let Some(id) = crate::sync::source_id(&tx, src)? {
-                Some(tx.query_row(
-                    "SELECT generation FROM sources WHERE source_id = ?1",
-                    [id],
-                    |row| row.get::<_, i64>(0),
-                )?)
-            } else {
-                None
-            };
-            if actual != expected {
-                return Err(StoreError::SyncGenerationChanged);
-            }
-        }
-
         // TOCTOU recheck: the caller-supplied record is stale when any of
         // the library's rows carries a terminal stored state after the
         // fetch gate read it. The withdrawal lands inside this committed
@@ -191,6 +176,28 @@ impl Store {
             .map_err(StoreError::Sql)?;
             tx.commit().map_err(StoreError::Sql)?;
             return Err(StoreError::LicenseNotApproved { status: terminal });
+        }
+
+        if crate::license::withdraw_expired_library(&tx, &src.library)? {
+            tx.commit()?;
+            return Err(StoreError::LicenseNotApproved {
+                status: devdocs_model::LicenseStatus::Expired,
+            });
+        }
+
+        if let GenerationGuard::Exact(expected) = expected_generation {
+            let actual = if let Some(id) = crate::sync::source_id(&tx, src)? {
+                Some(tx.query_row(
+                    "SELECT generation FROM sources WHERE source_id = ?1",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            } else {
+                None
+            };
+            if actual != expected {
+                return Err(StoreError::SyncGenerationChanged);
+            }
         }
 
         // A stored `pending_review` is the operator's reopen decision: the

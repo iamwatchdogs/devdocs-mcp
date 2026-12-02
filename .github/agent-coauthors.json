@@ -24,6 +24,11 @@
         "Seaglass-Alpha-Free",
         "Flint-40B-Free"
       ]
+    },
+    "antigravity": {
+      "name": "Antigravity",
+      "email": "200291788+gemini-code-assist@users.noreply.github.com",
+      "models": ["gemini_4_hydrogen_high"]
     }
   }
 }

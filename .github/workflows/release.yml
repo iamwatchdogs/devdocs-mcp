@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 
-# Two near-simultaneous tag pushes must not run the 7-leg matrix twice.
+# Two near-simultaneous tag pushes must not run the 11-leg matrix twice.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -18,14 +18,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-apple-darwin, os: macos-15, zig: false, smoke: false }
-          - { target: aarch64-apple-darwin, os: macos-15, zig: false, smoke: true }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest, zig: false, smoke: true }
+          - { target: x86_64-apple-darwin, os: macos-15, zig: false, smoke: false, embeddings: false }
+          - { target: aarch64-apple-darwin, os: macos-15, zig: false, smoke: true, embeddings: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, zig: false, smoke: true, embeddings: false }
           # Windows ARM64 is out of scope (docs 01); do not add a Windows ARM64 target.
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, zig: true, smoke: true }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-latest, zig: true, smoke: false }
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: true, smoke: true }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: true, smoke: false }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, zig: true, smoke: true, embeddings: false }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-latest, zig: true, smoke: false, embeddings: false }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: true, smoke: true, embeddings: false }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: true, smoke: false, embeddings: false }
+          - { target: aarch64-apple-darwin, os: macos-15, zig: false, smoke: true, embeddings: true }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, zig: false, smoke: true, embeddings: true }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, zig: true, smoke: true, embeddings: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-latest, zig: true, smoke: false, embeddings: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -124,31 +128,130 @@ jobs:
           # target is the host triple. The build needs rustc, cargo, and
           # the target std only.
           RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.channel }}
-        run: cargo zigbuild -p devdocs --release --locked --target ${{ matrix.target }}
+          TARGET: ${{ matrix.target }}
+          EMBEDDINGS: ${{ matrix.embeddings }}
+        run: |
+          set -euo pipefail
+          if [[ "${EMBEDDINGS}" == "true" ]]; then
+            cargo zigbuild -p devdocs --release --locked --target "${TARGET}" --features embeddings
+          else
+            cargo zigbuild -p devdocs --release --locked --target "${TARGET}"
+          fi
       - name: Build (native)
         if: ${{ !matrix.zig }}
         shell: bash
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.channel }}
-        run: cargo build -p devdocs --release --locked --target ${{ matrix.target }}
+          TARGET: ${{ matrix.target }}
+          EMBEDDINGS: ${{ matrix.embeddings }}
+        run: |
+          set -euo pipefail
+          if [[ "${EMBEDDINGS}" == "true" ]]; then
+            cargo build -p devdocs --release --locked --target "${TARGET}" --features embeddings
+          else
+            cargo build -p devdocs --release --locked --target "${TARGET}"
+          fi
       - name: Smoke test
         if: matrix.smoke
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          bin="target/${{ matrix.target }}/release/devdocs"
+          set -euo pipefail
+          bin="target/${TARGET}/release/devdocs"
           if [[ -f "${bin}.exe" ]]; then bin="${bin}.exe"; fi
           "${bin}" --version
       - name: Package
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EMBEDDINGS: ${{ matrix.embeddings }}
         run: |
           set -euo pipefail
-          out="devdocs-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir -p "dist/${out}"
-          if [[ -f "target/${{ matrix.target }}/release/devdocs.exe" ]]; then
-            cp "target/${{ matrix.target }}/release/devdocs.exe" "dist/${out}/"
-          else
-            cp "target/${{ matrix.target }}/release/devdocs" "dist/${out}/"
+          suffix=""
+          if [[ "${EMBEDDINGS}" == "true" ]]; then
+            suffix="-embeddings"
           fi
+          out="devdocs-${GITHUB_REF_NAME}-${TARGET}${suffix}"
+          stage="dist/${out}"
+          mkdir -p "${stage}"
+          if [[ -f "target/${TARGET}/release/devdocs.exe" ]]; then
+            cp "target/${TARGET}/release/devdocs.exe" "${stage}/"
+          else
+            cp "target/${TARGET}/release/devdocs" "${stage}/"
+          fi
+
+          if [[ "${EMBEDDINGS}" == "true" ]]; then
+            # ONNX Runtime 1.31.0 ships on PyPI only; pin immutable
+            # files.pythonhosted.org URLs and SHA-256 digests fetched from
+            # https://pypi.org/pypi/onnxruntime/1.31.0/json. Bump URL,
+            # SHA-256, and extracted library names together.
+            case "${TARGET}" in
+              aarch64-apple-darwin)
+                whl_name="onnxruntime-1.31.0-cp312-cp312-macosx_14_0_arm64.whl"
+                whl_url="https://files.pythonhosted.org/packages/b3/bd/2ac094311163b803e3626c3937461d6900934bd56cca7601f6150ff860c3/onnxruntime-1.31.0-cp312-cp312-macosx_14_0_arm64.whl"
+                whl_sha256="aaab9b3af536b06ca27ab5e35e3d429c97457ce76cf298af103f687e8b9975c0"
+                ort_files=(onnxruntime/capi/libonnxruntime.1.31.0.dylib)
+                expected_libs=(libonnxruntime.1.31.0.dylib)
+                ;;
+              x86_64-unknown-linux-gnu)
+                whl_name="onnxruntime-1.31.0-cp312-cp312-manylinux_2_28_x86_64.whl"
+                whl_url="https://files.pythonhosted.org/packages/6c/44/1e9e762b95b7da0a8424913a1ed7c38cdaf88624a3c41ddba24ebac88bc9/onnxruntime-1.31.0-cp312-cp312-manylinux_2_28_x86_64.whl"
+                whl_sha256="5e129d6c56abd53e659cb70f00a108d6824086470ff99c2e47a82e5786563db3"
+                ort_files=(onnxruntime/capi/libonnxruntime.so.1.31.0 onnxruntime/capi/libonnxruntime_providers_shared.so)
+                expected_libs=(libonnxruntime.so.1.31.0 libonnxruntime_providers_shared.so)
+                ;;
+              aarch64-unknown-linux-gnu)
+                whl_name="onnxruntime-1.31.0-cp312-cp312-manylinux_2_28_aarch64.whl"
+                whl_url="https://files.pythonhosted.org/packages/53/1a/561b43ca1536d9e81d1785bb8a1a260a9e314ef6d04976ba0411c652bda1/onnxruntime-1.31.0-cp312-cp312-manylinux_2_28_aarch64.whl"
+                whl_sha256="35758d7606d578ec5b9d65f6e8a1f488013194c3f6097038a3223cb26d35ef9a"
+                ort_files=(onnxruntime/capi/libonnxruntime.so.1.31.0 onnxruntime/capi/libonnxruntime_providers_shared.so)
+                expected_libs=(libonnxruntime.so.1.31.0 libonnxruntime_providers_shared.so)
+                ;;
+              x86_64-pc-windows-msvc)
+                whl_name="onnxruntime-1.31.0-cp312-cp312-win_amd64.whl"
+                whl_url="https://files.pythonhosted.org/packages/be/ed/b12cea136ccd7b03d924f46b8393faf7ceac21115c0c50e729faa248cf23/onnxruntime-1.31.0-cp312-cp312-win_amd64.whl"
+                whl_sha256="09d56445c1753e66e0912de69d3f0184016ad9a191dcd6925bf5dd570d2bfbe5"
+                ort_files=(onnxruntime/capi/onnxruntime.dll onnxruntime/capi/onnxruntime_providers_shared.dll)
+                expected_libs=(onnxruntime.dll onnxruntime_providers_shared.dll)
+                ;;
+              *)
+                echo "::error::No ONNX Runtime wheel configured for target ${TARGET}"
+                exit 1
+                ;;
+            esac
+
+            whl_path="${RUNNER_TEMP}/${whl_name}"
+            notices_dir="${RUNNER_TEMP}/ort-notices"
+            rm -rf "${notices_dir}"
+            mkdir -p "${notices_dir}"
+            curl -fsSL --retry 3 --retry-delay 2 -o "${whl_path}" "${whl_url}"
+            if [[ "${RUNNER_OS}" == "macOS" ]]; then
+              echo "${whl_sha256}  ${whl_path}" | shasum -a 256 -c -
+            else
+              echo "${whl_sha256}  ${whl_path}" | sha256sum -c -
+            fi
+
+            if [[ "${RUNNER_OS}" == "Windows" ]]; then
+              7z e -y "${whl_path}" -o"${stage}" "${ort_files[@]}" >/dev/null
+              7z e -y "${whl_path}" -o"${notices_dir}" onnxruntime/LICENSE onnxruntime/ThirdPartyNotices.txt >/dev/null
+            else
+              unzip -j -q -o "${whl_path}" "${ort_files[@]}" -d "${stage}"
+              unzip -j -q -o "${whl_path}" onnxruntime/LICENSE onnxruntime/ThirdPartyNotices.txt -d "${notices_dir}"
+            fi
+
+            cp "${notices_dir}/LICENSE" "${stage}/LICENSE.onnxruntime"
+            cp "${notices_dir}/ThirdPartyNotices.txt" "${stage}/ThirdPartyNotices.onnxruntime.txt"
+            rm -rf "${notices_dir}" "${whl_path}"
+
+            for lib in "${expected_libs[@]}" LICENSE.onnxruntime ThirdPartyNotices.onnxruntime.txt; do
+              if [[ ! -f "${stage}/${lib}" ]]; then
+                echo "::error::Missing extracted ONNX Runtime file ${stage}/${lib}"
+                exit 1
+              fi
+            done
+          fi
+
           # sha256sum comes with Git Bash on Windows runners and coreutils on
           # Linux; macOS ships only shasum (Perl), not GNU coreutils.
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
@@ -161,13 +264,96 @@ jobs:
               (cd dist && sha256sum "${out}.tar.gz" > "${out}.tar.gz.sha256")
             fi
           fi
+      - name: Smoke test (embeddings archive)
+        if: matrix.embeddings && matrix.smoke
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          host_arch="$(uname -m)"
+          case "${TARGET}" in
+            aarch64-*)
+              if [[ "${host_arch}" != "aarch64" && "${host_arch}" != "arm64" ]]; then
+                echo "Skipping embeddings archive smoke test: ${TARGET} is not native on ${host_arch}"
+                exit 0
+              fi
+              ;;
+            x86_64-*)
+              if [[ "${host_arch}" != "x86_64" && "${host_arch}" != "amd64" ]]; then
+                echo "Skipping embeddings archive smoke test: ${TARGET} is not native on ${host_arch}"
+                exit 0
+              fi
+              ;;
+          esac
+
+          out="devdocs-${GITHUB_REF_NAME}-${TARGET}-embeddings"
+          smoke_root="$(mktemp -d)"
+          trap 'rm -rf "${smoke_root}"' EXIT
+
+          with_ort_dir="${smoke_root}/with-ort"
+          without_ort_dir="${smoke_root}/without-ort"
+          mkdir -p "${with_ort_dir}/data" "${with_ort_dir}/xdg" "${without_ort_dir}/data" "${without_ort_dir}/xdg"
+
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            7z x -y "dist/${out}.zip" -o"${with_ort_dir}" >/dev/null
+            bin_name="devdocs.exe"
+          else
+            tar -xzf "dist/${out}.tar.gz" -C "${with_ort_dir}"
+            bin_name="devdocs"
+          fi
+
+          unpacked_bin="${with_ort_dir}/${out}/${bin_name}"
+          if [[ ! -f "${unpacked_bin}" ]]; then
+            echo "::error::Missing unpacked binary at ${unpacked_bin}"
+            exit 1
+          fi
+
+          # 1. With the bundled ONNX Runtime library next to devdocs and
+          # ORT_DYLIB_PATH unset, runtime init succeeds and search misses with
+          # exit code 2 (PKG_NOT_INDEXED).
+          rc_with=0
+          (
+            cd "${with_ort_dir}"
+            unset ORT_DYLIB_PATH
+            DEVDOCS_INDEX_EMBEDDINGS=true \
+            DEVDOCS_HOME="${with_ort_dir}/data" \
+            XDG_CONFIG_HOME="${with_ort_dir}/xdg" \
+              "${unpacked_bin}" search "test" --library missing --json
+          ) >"${with_ort_dir}/stdout" 2>"${with_ort_dir}/stderr" || rc_with=$?
+          if [[ "${rc_with}" -ne 2 ]] || ! grep -q '"PKG_NOT_INDEXED"' "${with_ort_dir}/stderr"; then
+            echo "::error::Expected exit 2 (PKG_NOT_INDEXED) with bundled ORT, got ${rc_with}"
+            cat "${with_ort_dir}/stdout" || true
+            cat "${with_ort_dir}/stderr" >&2 || true
+            exit 1
+          fi
+
+          # 2. With only the devdocs binary copied to an empty directory (no
+          # sibling ORT library), runtime init fails with exit code 3
+          # (UPSTREAM_ERROR).
+          cp "${unpacked_bin}" "${without_ort_dir}/${bin_name}"
+          rc_without=0
+          (
+            cd "${without_ort_dir}"
+            unset ORT_DYLIB_PATH
+            DEVDOCS_INDEX_EMBEDDINGS=true \
+            DEVDOCS_HOME="${without_ort_dir}/data" \
+            XDG_CONFIG_HOME="${without_ort_dir}/xdg" \
+              "${without_ort_dir}/${bin_name}" search "test" --library missing --json
+          ) >"${without_ort_dir}/stdout" 2>"${without_ort_dir}/stderr" || rc_without=$?
+          if [[ "${rc_without}" -ne 3 ]] || ! grep -q '"UPSTREAM_ERROR"' "${without_ort_dir}/stderr"; then
+            echo "::error::Expected exit 3 (UPSTREAM_ERROR) without ORT, got ${rc_without}"
+            cat "${without_ort_dir}/stdout" || true
+            cat "${without_ort_dir}/stderr" >&2 || true
+            exit 1
+          fi
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ matrix.target }}
+          name: dist-${{ matrix.target }}${{ matrix.embeddings && '-embeddings' || '' }}
           # Only the archives and their checksums; the unpacked staging
           # directories under dist/ are not consumed by any step.
           path: |

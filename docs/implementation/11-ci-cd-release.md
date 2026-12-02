@@ -3,7 +3,7 @@ type: guide
 title: CI/CD and Release
 description: The GitHub Actions workflows (CI, release, publish, audits, and the security workflows: CodeQL, Scorecard, dependency review, zizmor), the release build matrix, the crates.io publish path with trusted publishing and its `crates` environment policy, and the versioning policy. Action versions digest-pinned 2026-10-30.
 tags: [devdocs, ci, github-actions, release, crates-io, security]
-timestamp: 2026-11-14T00:00:00Z
+timestamp: 2026-12-02T18:45:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -51,8 +51,8 @@ jobs:
   lint:       # toolchain from rust-toolchain.toml + clippy + just, runs `just lint`
   test:       # 3-OS matrix (ubuntu/macos/windows), runs `just test`
   test-doc:   # runs `just test-doc` (cargo test --doc; nextest does not run doctests)
-  msrv:       # toolchain 1.90.0, runs `just msrv`
-  features:   # runs `just features` (3 feature states of the devdocs binary)
+  msrv:       # toolchain 1.100.1, runs `just msrv`
+  features:   # runs `just features` (3 binary builds plus embeddings clippy, docs, and tests)
   deny:       # EmbarkStudios/cargo-deny-action
   coverage:   # cargo-llvm-cov + just coverage-gate + codecov upload (token: secrets.CODECOV_TOKEN)
   docs:       # runs `just docs` (rustdoc -D warnings)
@@ -73,15 +73,15 @@ Notes:
 
 - All cargo-invoking recipes (`lint`, `test`, `test-doc`, `docs`, `features`) run `--locked`: CI tests the committed lockfile, not whatever cargo would resolve today. A Cargo.toml edit without a matching Cargo.lock fails loudly instead of silently regenerating the dependency set.
 - `just test` / `just deny` hard-fail when their tool is missing — everywhere, with no fallback. CI installs tools explicitly via the composite action, so a missing tool is a loud environment failure, not a silent downgrade.
-- The composite action's install-action tools (`just`, `cargo-nextest`, `cargo-llvm-cov`) and audit.yml's (`cargo-audit`, `cargo-machete`) deliberately float at latest: Renovate cannot bump install-action inputs, so a pin would go stale silently, and security scanners must see new releases. The release-critical toolchain (`cargo-zigbuild@0.24.0` + `ziglang==0.17.0`) is pinned where it is used; those two pins are human-maintained (no manager covers install-action inputs or inline pip pins) — review them at each release rehearsal. The Rust toolchain has a single source of truth: `rust-toolchain.toml`. The composite action resolves the channel from it when a caller omits `toolchain` (dtolnay/rust-toolchain does not read the file itself), and release.yml/publish.yml resolve the channel from the file with a dedicated step. Only the `msrv` job passes an explicit toolchain (1.90.0, the workspace `rust-version`). Renovate is configured to leave toolchain inputs alone (dep `rust` disabled) — an auto-bumped release/publish compiler desynchronized from the CI-validated one would erode the release gate; a toolchain bump edits `rust-toolchain.toml` only.
-- The `msrv` recipe validates the real lock file against toolchain 1.90 (the workspace `rust-version` in `Cargo.toml`; do not restate the literal here — this file references it).
+- The composite action's install-action tools (`just`, `cargo-nextest`, `cargo-llvm-cov`) and audit.yml's (`cargo-audit`, `cargo-machete`) deliberately float at latest: Renovate cannot bump install-action inputs, so a pin would go stale silently, and security scanners must see new releases. The release-critical toolchain (`cargo-zigbuild@0.24.0` + `ziglang==0.17.0`) is pinned where it is used; those two pins are human-maintained (no manager covers install-action inputs or inline pip pins) — review them at each release rehearsal. The Rust toolchain has a single source of truth: `rust-toolchain.toml`. The composite action resolves the channel from it when a caller omits `toolchain` (dtolnay/rust-toolchain does not read the file itself), and release.yml/publish.yml resolve the channel from the file with a dedicated step. Only the `msrv` job passes an explicit toolchain (`1.100.1`, the workspace `rust-version`). Renovate is configured to leave toolchain inputs alone (dep `rust` disabled) — an auto-bumped release/publish compiler desynchronized from the CI-validated one would erode the release gate; a toolchain bump edits `rust-toolchain.toml` only.
+- The `msrv` recipe validates the real lock file against `rust-version` in `Cargo.toml` (`1.100.1`) for the workspace and for `devdocs --no-default-features --features embeddings`.
 - The coverage job necessarily re-runs the full suite: instrumented builds cannot share the nextest cache profile. `cargo llvm-cov` accepts nextest as its runner if a speed-up is ever needed.
 - codecov uploads carry `token: ${{ secrets.CODECOV_TOKEN }}` (optional secret, not in the setup list): codecov-action v4+ supports tokenless uploads only from fork PRs to public repos, so an unset secret degrades main-branch uploads to a logged failure — which does not fail the job (`fail_ci_if_error` is unset). The coverage job runs `just coverage-gate` after `just coverage`, before the upload. The root `codecov.yml` scopes its project statuses to the gated paths at the 80% floors and keeps the patch status informational; the whole-project status is off ([04](04-testing-strategy.md) §Coverage) — the enforced gates stay the crate-level line-coverage floors, not the codecov diff.
-- The `features` recipe will compile the embeddings backend (ort) once the feature flags forward to the store crate; today they are empty no-ops (README "Scaffold deviations"), so the cache cost is currently bounded by compilation alone.
+- The `features` recipe builds `devdocs` with no features, with `exact-tokens`, and with `embeddings` (`devdocs-store/embeddings`). It also runs `clippy`, `devdocs-store` docs, and `nextest` with `--features embeddings`. `exact-tokens` stays an empty flag until ingest wires it.
 
 ## release.yml (binaries)
 
-The release builds use native runners for macOS and Windows and `cargo-zigbuild` for Linux, including musl and arm64. Both build steps pin `RUSTUP_TOOLCHAIN` to the channel from rust-toolchain.toml: without the pin, cargo re-syncs the toml's components at build time and rustup dies with `detected conflict: bin/cargo-fmt` on the legs whose matrix target is the host triple. `cross-rs` has not tagged a release since 2023, so it is not used. Cargo-dist exists but moves slowly. The hand-rolled matrix is easier to audit for this project. A workflow-level concurrency group (`release`, no cancellation) serializes tag pushes so the 7-leg matrix never runs twice concurrently.
+The release builds use native runners for macOS and Windows and `cargo-zigbuild` for Linux, including musl and arm64. Both build steps pin `RUSTUP_TOOLCHAIN` to the channel from rust-toolchain.toml: without the pin, cargo re-syncs the toml's components at build time and rustup dies with `detected conflict: bin/cargo-fmt` on the legs whose matrix target is the host triple. `cross-rs` has not tagged a release since 2023, so it is not used. Cargo-dist exists but moves slowly. The hand-rolled matrix is easier to audit for this project. A workflow-level concurrency group (`release`, no cancellation) serializes tag pushes so the 11-leg matrix never runs twice concurrently.
 
 ```yaml
 permissions:
@@ -98,14 +98,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-apple-darwin,        os: macos-15,       zig: false, smoke: false }
-          - { target: aarch64-apple-darwin,       os: macos-15,       zig: false, smoke: true  }
-          - { target: x86_64-pc-windows-msvc,     os: windows-latest, zig: false, smoke: true  }
+          - { target: x86_64-apple-darwin,        os: macos-15,       zig: false, smoke: false, embeddings: false }
+          - { target: aarch64-apple-darwin,       os: macos-15,       zig: false, smoke: true,  embeddings: false }
+          - { target: x86_64-pc-windows-msvc,     os: windows-latest, zig: false, smoke: true,  embeddings: false }
           # Windows ARM64 is out of scope (docs 01); do not add a Windows ARM64 target.
-          - { target: x86_64-unknown-linux-gnu,   os: ubuntu-latest,  zig: true,  smoke: true  }
-          - { target: aarch64-unknown-linux-gnu,  os: ubuntu-latest,  zig: true,  smoke: false }
-          - { target: x86_64-unknown-linux-musl,  os: ubuntu-latest,  zig: true,  smoke: true  }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest,  zig: true,  smoke: false }
+          - { target: x86_64-unknown-linux-gnu,   os: ubuntu-latest,  zig: true,  smoke: true,  embeddings: false }
+          - { target: aarch64-unknown-linux-gnu,  os: ubuntu-latest,  zig: true,  smoke: false, embeddings: false }
+          - { target: x86_64-unknown-linux-musl,  os: ubuntu-latest,  zig: true,  smoke: true,  embeddings: false }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest,  zig: true,  smoke: false, embeddings: false }
+          - { target: aarch64-apple-darwin,       os: macos-15,       zig: false, smoke: true,  embeddings: true  }
+          - { target: x86_64-pc-windows-msvc,     os: windows-latest, zig: false, smoke: true,  embeddings: true  }
+          - { target: x86_64-unknown-linux-gnu,   os: ubuntu-latest,  zig: true,  smoke: true,  embeddings: true  }
+          - { target: aarch64-unknown-linux-gnu,  os: ubuntu-latest,  zig: true,  smoke: false, embeddings: true  }
     steps:
       - checkout (fetch-depth: 0, persist-credentials: false), then verify the
         tag commit is reachable from origin/main — branch protection gates main
@@ -120,18 +124,27 @@ jobs:
         the exact wheel digests (x86_64 + aarch64) from the PyPI JSON API
         residual trust; cargo-zigbuild itself is checksummed)
       - cargo [zig]build -p devdocs --release --locked --target ${{ matrix.target }}
+        (adds --features embeddings when matrix.embeddings is true)
       - smoke test: run the built binary's `--version` (skipped where the
         runner cannot execute the target natively — x86_64-apple-darwin would
         run only under Rosetta emulation on the arm64 macos-15 runner, which
         is not a meaningful smoke of the native build, and the arm64 Linux
         targets on x86_64 runners)
-      - Package: dist/devdocs-<tag>-<target>/ with the binary; .tar.gz for
-        POSIX targets, .zip for Windows; per-archive .sha256 next to each
-        archive (sha256sum via Git Bash on Windows and coreutils on Linux;
-        shasum -a 256 on macOS, which ships no GNU coreutils)
+      - Package: dist/devdocs-<tag>-<target>/ (or -embeddings/ suffix when
+        matrix.embeddings is true). When matrix.embeddings is true, download
+        the pinned PyPI ONNX Runtime 1.31.0 wheel, verify its SHA-256 digest,
+        and extract the shared libraries plus LICENSE.onnxruntime and
+        ThirdPartyNotices.onnxruntime.txt next to devdocs. Archive as .tar.gz
+        for POSIX or .zip for Windows with per-archive .sha256 files.
+      - Smoke test (embeddings archive, when matrix.embeddings && matrix.smoke):
+        on native runners (aarch64-apple-darwin, x86_64-pc-windows-msvc,
+        x86_64-unknown-linux-gnu), unpack the -embeddings archive and verify
+        DEVDOCS_INDEX_EMBEDDINGS=true exits 2 (PKG_NOT_INDEXED) with the
+        sibling ORT library and exits 3 (UPSTREAM_ERROR) without it.
       - actions/attest-build-provenance on dist/* — SLSA build provenance
         stored in the repo's attestation store
-      - upload-artifact as dist-<target> (if-no-files-found: error)
+      - upload-artifact as dist-<target> or dist-<target>-embeddings
+        (if-no-files-found: error)
 
   publish-github:
     needs: build
@@ -155,6 +168,7 @@ Notes:
 - musl builds are fully static: bundled SQLite compiles from source, rustls needs no OpenSSL. If musl DNS becomes a problem, switch the resolver to hickory in a follow-up.
 - macOS binaries ship unsigned. Gatekeeper requires a right-click open on first run. Notarization is a deliberate skip ([01](01-tech-stack-decision.md)).
 - Consumers verify a binary's origin with `gh attestation verify <artifact> -R <owner>/<repo>`; the `.sha256` files alone are self-generated and prove nothing independently.
+- The 7 default archives remain embeddings-off. The 4 `-embeddings` archives (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) bundle PyPI ONNX Runtime `1.31.0` shared libraries verified by SHA-256 plus `LICENSE.onnxruntime` and `ThirdPartyNotices.onnxruntime.txt`. Native runners (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`) run clean-machine archive smoke tests with `ORT_DYLIB_PATH` unset.
 
 ## Publish to crates.io
 

@@ -248,6 +248,9 @@ features:
     cargo build --locked -p devdocs --no-default-features --features embeddings
     cargo check --locked -p devdocs-ingest --no-default-features
     cargo check --locked -p devdocs-ingest --features symbols
+    cargo clippy --locked -p devdocs --no-default-features --features embeddings --all-targets -- -D warnings
+    RUSTDOCFLAGS="-D warnings" cargo doc -p devdocs-store --features embeddings --no-deps --locked
+    cargo nextest run --profile ci --locked -p devdocs-store -p devdocs --features embeddings --no-tests=pass
 
 # Unsets every inherited DEVDOCS_* variable except DEVDOCS_HOME. The config
 # loader applies env values after --config (flags > env > project), so an

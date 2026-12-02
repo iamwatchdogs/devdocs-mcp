@@ -3,7 +3,7 @@ type: decision record
 title: Tech Stack Decision
 description: The technology decision for devdocs, the score matrix behind it, the rejected alternatives, and the conditions that would reverse it. All versions verified 2026-10-28 (rmcp re-verified 2026-11-29, Rust and fastembed/ort updated 2026-12-02).
 tags: [devdocs, tech-stack, rust, decision]
-timestamp: 2026-12-02T18:45:00Z
+timestamp: 2026-12-02T19:05:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -46,7 +46,7 @@ All versions verified 2026-10-28 against crates.io, docs.rs, and the release pag
 | Paths | dirs | 7.0.0 | XDG-correct data and config directories |
 | OpenAPI | oas3 | 0.22.0 | Most active OpenAPI parser in 2026 |
 | Token count | chars-per-4 heuristic. tiktoken-rs optional | 0.12.1 | Heuristic is the default. Exact mode behind a feature flag |
-| Embeddings (optional) | fastembed + ort | 7.8.0 / =2.0.0-rc.15 | Dynamic ort loader (`ort-load-dynamic`, `fancy-regex`, `api-24`). Default model bge-small-en-v1.5, 384 dimensions, Apache-2.0 |
+| Embeddings (optional) | fastembed + ort | 7.8.0 / =2.0.0-rc.15 | Dynamic ort loader: fastembed (`ort-load-dynamic`, `fancy-regex`) and ort (`load-dynamic`, `api-24`). Default model bge-small-en-v1.5, 384 dimensions, Apache-2.0 |
 | Fetch tests | wiremock | 0.6.5 | Async HTTP doubles without network access |
 
 Tree-sitter note. The TypeScript grammar (`tree-sitter-typescript` 0.23.2) still requires binding 0.24 and conflicts with the other grammars. Phase 1 supports Rust, Go, Python, and JavaScript only. TypeScript support waits for a grammar release that accepts binding 0.25 or later. The JavaScript grammar gives partial TypeScript coverage for indexing, with no recall claim.

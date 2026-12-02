@@ -27,9 +27,11 @@ lefthook install
 
 ### Optional embeddings build and release archives
 
-Default builds leave the `embeddings` feature off. Pass `--features embeddings` to compile the dynamic ONNX Runtime loader in `devdocs-store::ort_runtime` (issue `#106` ships the runtime layer ahead of `#17` vector indexing).
+Default builds leave the `embeddings` feature off. Pass `--features embeddings` to compile `devdocs-store::ort_runtime`. That dynamic ONNX Runtime loader lands in `#106` ahead of the `#17` vector index.
 
-When `index.embeddings = true` in an `embeddings` build, `devdocs` reads `ORT_DYLIB_PATH` first and then checks for an ONNX Runtime `1.31.0` shared library next to the `devdocs` binary. Release builds ship 7 default archives without embeddings and 4 `-embeddings` archives (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) that bundle the ONNX Runtime `1.31.0` libraries, `LICENSE.onnxruntime`, and `ThirdPartyNotices.onnxruntime.txt`.
+When `index.embeddings = true` in an `embeddings` build, `devdocs` reads `ORT_DYLIB_PATH` first. If unset, it checks for an ONNX Runtime `1.31.0` shared library next to `devdocs`.
+
+Release builds ship 7 default archives without embeddings. Four `-embeddings` archives (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) bundle the ONNX Runtime `1.31.0` libraries, `LICENSE.onnxruntime`, and `ThirdPartyNotices.onnxruntime.txt`.
 
 ## Try the commands
 

@@ -3,7 +3,7 @@ type: guide
 title: Dependency Audit
 description: The dependency policy, the audit tool workflow, the Renovate configuration, the new-dependency checklist, and the verified crate-selection table with alternates.
 tags: [devdocs, dependencies, cargo-deny, renovate, supply-chain]
-timestamp: 2026-12-02T18:45:00Z
+timestamp: 2026-12-02T19:05:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -107,7 +107,7 @@ Direct dependencies with the alternates considered. Keep this table current when
 | OpenAPI | oas3 0.22.0 | openapiv3 2.2.0 (no commits since 2025-06) | Activity in 2026 |
 | YAML | serde_yaml_ng 0.10.0 | serde_yaml (archived), serde_yml (archived) | Only maintained fork |
 | Token count | heuristic. tiktoken-rs 0.12.1 optional | HF tokenizers (heavy) | Budget math is approximate by design |
-| Embeddings (optional) | fastembed 7.8.0 + ort =2.0.0-rc.15 | ort-sys static link, candle | Dynamic `ort` loader (`ort-load-dynamic`, `fancy-regex`, `api-24`) avoids static build costs and missing-dylib panics |
+| Embeddings (optional) | fastembed 7.8.0 + ort =2.0.0-rc.15 | ort-sys static link, candle | Dynamic `ort` loader: `fastembed` (`ort-load-dynamic`, `fancy-regex`) and `ort` (`load-dynamic`, `api-24`) avoid static build costs and missing-dylib panics |
 | Robots.txt | internal minimal parser | texting_robots 0.2.2 (dormant since 2023) | Small grammar. Vendor-in with tests, no dormant dep |
 | Errors | thiserror 2.0.21 / anyhow 1.0.104 | — | Standard split |
 

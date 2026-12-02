@@ -1527,6 +1527,25 @@ fn refresh_due_uses_last_successful_check_before_content_fetch_time() {
 }
 
 #[test]
+fn zero_day_refresh_is_due_even_when_check_time_is_ahead_of_the_clock() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc() + time::Duration::days(1),
+        fingerprint: [5; 32],
+        etags: Vec::new(),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "body")], &metadata)
+        .unwrap();
+    let entry = rig.store.list_corpus().unwrap().remove(0);
+    assert!(rig.store.is_sync_due(&entry, 0).unwrap());
+    assert!(!rig.store.is_sync_due(&entry, 1).unwrap());
+}
+
+#[test]
 fn inactive_source_is_due_even_after_a_recent_successful_check() {
     use devdocs_store::SyncMetadata;
     let rig = rig();

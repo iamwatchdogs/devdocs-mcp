@@ -11,6 +11,8 @@ mod hash;
 mod license;
 mod list;
 mod migrate;
+#[cfg(feature = "embeddings")]
+pub mod ort_runtime;
 mod publish;
 mod quarantine;
 mod query;
@@ -24,6 +26,8 @@ pub use hash::{canonical_body, content_hash, fast_hash};
 pub use migrate::{
     AppliedMigration, MIGRATION_COUNT, MigrateOptions, migrate, migrate_with_options,
 };
+#[cfg(feature = "embeddings")]
+pub use ort_runtime::init_ort_environment;
 pub use publish::{NewChunk, Symbol};
 pub use quarantine::{QuarantineRow, QuarantineState};
 pub use query::build_match_query;

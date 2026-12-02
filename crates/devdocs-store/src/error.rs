@@ -140,4 +140,36 @@ pub enum StoreError {
     /// The store mutex was poisoned by a panic in an earlier operation.
     #[error("store mutex poisoned by an earlier panic")]
     LockPoisoned,
+
+    /// The ONNX Runtime embeddings backend could not be initialized.
+    #[error("embeddings runtime initialization failed: {detail}")]
+    EmbeddingsRuntime {
+        /// Diagnostic detail describing the runtime failure.
+        detail: String,
+    },
+}
+
+impl StoreError {
+    /// Builds a [`StoreError::EmbeddingsRuntime`] error with the given detail.
+    #[must_use]
+    pub fn embeddings_runtime(detail: impl Into<String>) -> Self {
+        Self::EmbeddingsRuntime {
+            detail: detail.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StoreError;
+
+    #[test]
+    fn embeddings_runtime_formats_detail() {
+        let err = StoreError::embeddings_runtime("missing library");
+        assert!(matches!(err, StoreError::EmbeddingsRuntime { .. }));
+        assert_eq!(
+            err.to_string(),
+            "embeddings runtime initialization failed: missing library"
+        );
+    }
 }

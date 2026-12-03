@@ -75,6 +75,28 @@ enum GenerationGuard {
     Exact(Option<i64>),
 }
 
+fn check_generation(
+    tx: &rusqlite::Transaction<'_>,
+    src: &devdocs_model::SourceRecord,
+    guard: GenerationGuard,
+) -> Result<(), StoreError> {
+    if let GenerationGuard::Exact(expected) = guard {
+        let actual = if let Some(id) = crate::sync::source_id(tx, src)? {
+            Some(tx.query_row(
+                "SELECT generation FROM sources WHERE source_id = ?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )?)
+        } else {
+            None
+        };
+        if actual != expected {
+            return Err(StoreError::SyncGenerationChanged);
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// Replaces one source's chunk set atomically.
     ///
@@ -185,20 +207,7 @@ impl Store {
             });
         }
 
-        if let GenerationGuard::Exact(expected) = expected_generation {
-            let actual = if let Some(id) = crate::sync::source_id(&tx, src)? {
-                Some(tx.query_row(
-                    "SELECT generation FROM sources WHERE source_id = ?1",
-                    [id],
-                    |row| row.get::<_, i64>(0),
-                )?)
-            } else {
-                None
-            };
-            if actual != expected {
-                return Err(StoreError::SyncGenerationChanged);
-            }
-        }
+        check_generation(&tx, src, expected_generation)?;
 
         // A stored `pending_review` is the operator's reopen decision: the
         // refusal writes nothing (dropping `tx` rolls back), so the stale

@@ -1159,6 +1159,42 @@ struct FinishArgs<'a> {
     deadline: tokio::time::Instant,
 }
 
+fn hash_corpus(docs: &[PageDocument], settings: &str) -> ([u8; 32], bool) {
+    let mut input = format!(
+        "corpus-fingerprint-v2\n{}\n{}\n",
+        env!("CARGO_PKG_VERSION"),
+        settings
+    );
+    let mut sensitive_location = false;
+    for doc in docs {
+        sensitive_location |=
+            devdocs_model::redaction::redact(&crate::text::strip_ansi(&doc.path)) != doc.path;
+        sensitive_location |= doc.page_url.as_ref().is_some_and(|url| {
+            devdocs_model::redaction::redact(&crate::text::strip_ansi(url)) != *url
+        });
+        // Escape locations so hash normalization cannot change their identity.
+        for (field, location) in [(&doc.path, true), (&doc.body, false)] {
+            use std::fmt::Write as _;
+            let clean = devdocs_model::redaction::redact(&crate::text::strip_ansi(field));
+            let clean = if location {
+                clean.escape_debug().to_string()
+            } else {
+                devdocs_store::canonical_body(&clean).into_owned()
+            };
+            let _ = write!(input, "{}:{}", clean.len(), clean);
+        }
+        if let Some(url) = &doc.page_url {
+            use std::fmt::Write as _;
+            let clean = devdocs_model::redaction::redact(&crate::text::strip_ansi(url));
+            let clean = clean.escape_debug().to_string();
+            let _ = write!(input, "{}:{}", clean.len(), clean);
+        } else {
+            input.push_str("none");
+        }
+    }
+    (devdocs_store::content_hash(&input), sensitive_location)
+}
+
 async fn fingerprint_corpus(
     docs: Vec<PageDocument>,
     settings: String,
@@ -1167,44 +1203,8 @@ async fn fingerprint_corpus(
     tokio::time::timeout_at(
         deadline,
         tokio::task::spawn_blocking(move || {
-            let mut input = format!(
-                "corpus-fingerprint-v2\n{}\n{}\n",
-                env!("CARGO_PKG_VERSION"),
-                settings
-            );
-            let mut sensitive_location = false;
-            for doc in &docs {
-                sensitive_location |=
-                    devdocs_model::redaction::redact(&crate::text::strip_ansi(&doc.path))
-                        != doc.path;
-                sensitive_location |= doc.page_url.as_ref().is_some_and(|url| {
-                    devdocs_model::redaction::redact(&crate::text::strip_ansi(url)) != *url
-                });
-                // Escape locations so hash normalization cannot change their identity.
-                for (field, location) in [(&doc.path, true), (&doc.body, false)] {
-                    use std::fmt::Write as _;
-                    let clean = devdocs_model::redaction::redact(&crate::text::strip_ansi(field));
-                    let clean = if location {
-                        clean.escape_debug().to_string()
-                    } else {
-                        devdocs_store::canonical_body(&clean).into_owned()
-                    };
-                    let _ = write!(input, "{}:{}", clean.len(), clean);
-                }
-                if let Some(url) = &doc.page_url {
-                    use std::fmt::Write as _;
-                    let clean = devdocs_model::redaction::redact(&crate::text::strip_ansi(url));
-                    let clean = clean.escape_debug().to_string();
-                    let _ = write!(input, "{}:{}", clean.len(), clean);
-                } else {
-                    input.push_str("none");
-                }
-            }
-            (
-                devdocs_store::content_hash(&input),
-                docs,
-                sensitive_location,
-            )
+            let (hash, sensitive_location) = hash_corpus(&docs, &settings);
+            (hash, docs, sensitive_location)
         }),
     )
     .await

@@ -175,6 +175,50 @@ async fn ingest_runs_index_to_published_chunks_offline() {
 }
 
 #[tokio::test]
+async fn add_replaces_corrupt_sync_metadata_while_sync_refuses_it() {
+    let fixture_dir = fixture_dir();
+    let fixture = FixtureSet::load(fixture_dir.path()).unwrap();
+    let config = config();
+    let guard = FetchGuard::from_fetch_config(&config.fetch);
+    let db = tempfile::tempdir().unwrap();
+    let db_path = db.path().join("docs.db");
+    let store = Arc::new(devdocs_testkit::open_migrated(&db_path).unwrap());
+    let url = Url::parse("https://docs.acme.test/llms.txt").unwrap();
+    let run = IngestJob::new(&config, &guard, Some(&fixture));
+
+    run.run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap();
+    devdocs_testkit::open_migrated_and(&db_path, |conn| {
+        conn.execute("UPDATE sync_state SET checked_at = 'invalid'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let error = run
+        .clone()
+        .with_sync()
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, devdocs_ingest::IngestError::Store(_)),
+        "{error}"
+    );
+    let added = run
+        .clone()
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert!(added.chunks > 0);
+    let checked = run
+        .with_sync()
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(checked.events.unchanged_sources, 1);
+}
+
+#[tokio::test]
 async fn ingest_denies_a_source_without_a_registry_entry() {
     let dir = fixture_dir();
     let fixture = FixtureSet::load(dir.path()).unwrap();

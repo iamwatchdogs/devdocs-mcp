@@ -109,18 +109,26 @@ impl Store {
         let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let states = crate::license::read_license_states(&tx, &src.library)?;
+        if let Some(status) = states.iter().copied().find(|s| s.is_terminal()) {
+            tx.execute(
+                "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
+                [&src.library],
+            )?;
+            tx.commit()?;
+            return Err(StoreError::LicenseNotApproved { status });
+        }
+        if crate::license::withdraw_expired_library(&tx, &src.library)? {
+            tx.commit()?;
+            return Err(StoreError::LicenseNotApproved {
+                status: LicenseStatus::Expired,
+            });
+        }
         if let Some(status) = states.into_iter().find(|s| !s.allows_fetch()) {
             return Err(StoreError::LicenseNotApproved { status });
         }
         let Some(id) = source_id(&tx, src)? else {
             return Ok(false);
         };
-        let expired: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sources WHERE library = ?1 COLLATE NOCASE AND license_expires_at IS NOT NULL AND license_expires_at <= date('now'))", [&src.library], |r| r.get(0))?;
-        if expired {
-            return Err(StoreError::LicenseNotApproved {
-                status: LicenseStatus::Expired,
-            });
-        }
         let matches: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sources src JOIN sync_state s ON s.source_id = src.source_id WHERE src.source_id = ?1 AND src.active = 1 AND src.generation = ?2 AND s.fingerprint = ?3)", params![id, metadata.generation, &expected_fingerprint[..]], |r| r.get(0))?;
         if !matches {
             return Ok(false);

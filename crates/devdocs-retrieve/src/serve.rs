@@ -127,7 +127,9 @@ pub fn search_with_context(
         .map(|(hit, _)| hit.library.as_str())
         .collect();
     for library in libraries {
-        store.record_library_query(library)?;
+        if let Err(error) = store.record_library_query(library) {
+            tracing::warn!(library, %error, "could not record library activity");
+        }
     }
     let results: Vec<ResultItem> = packed
         .items

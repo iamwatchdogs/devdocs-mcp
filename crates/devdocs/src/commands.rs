@@ -710,18 +710,18 @@ fn sync_source(
         withdraw_on_terminal_refusal(inputs.store, inputs.config, &url)?;
         return Err(AddFailure::from_gate(error));
     }
-    let kind = source.kind.as_deref().unwrap_or("llms_txt");
     let interval = refresh_interval(source, name, inputs.project, inputs.store)?;
     let versions: Vec<_> = inputs
         .corpus
         .iter()
         .filter(|entry| {
             entry.library.eq_ignore_ascii_case(name)
-                && entry.kind == kind
+                && source.kind.as_deref().is_none_or(|kind| entry.kind == kind)
                 && entry.origin_url == url.as_str()
         })
         .collect();
     if versions.is_empty() {
+        let kind = source.kind.as_deref().unwrap_or("llms_txt");
         if kind == "git" {
             return Err(Error::Usage(format!(
                 "source `{name}` has no indexed git pin; use devdocs add with --version first"
@@ -755,7 +755,7 @@ fn sync_source(
                 inputs.config,
                 url.as_str(),
                 Some(&entry.version),
-                Some(kind),
+                Some(&entry.kind),
                 inputs.fixture,
                 None,
                 true,

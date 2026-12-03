@@ -3,7 +3,7 @@ type: guide
 title: Data Model
 description: The complete SQLite schema for devdocs, the FTS5 configuration, the migration system, and the hashing policy. Targets SQLite 3.54 bundled in rusqlite 0.41.
 tags: [devdocs, sqlite, fts5, schema, migrations]
-timestamp: 2026-12-01T00:00:00Z
+timestamp: 2026-12-03T04:59:43Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -127,7 +127,7 @@ CREATE TABLE session_trajectory (
 
 ## Sync metadata (migration 0009)
 
-`sync_state` stores the last successful check and the 32-byte corpus fingerprint for each source. `sync_etags` stores validators by source and requested URL. Both are tied to the source row; no response body is stored. A source generation counter changes on every publish. A check for unchanged content compares the generation and fingerprint inside a transaction, and rechecks license state before it updates the metadata. A fresh publish writes the metadata with the chunks in the same transaction. A publish without metadata removes the old metadata.
+`sync_state` stores the last successful check and the 32-byte corpus fingerprint for each source. `sync_etags` stores validators by source and requested URL. Both are tied to the source row; no response body is stored. A source generation counter starts at zero and advances when an existing source is republished or an unchanged check succeeds. An unchanged check compares the generation and fingerprint inside a transaction and rechecks license state before it updates the metadata. It does not replace chunks, but it invalidates a checked publish that observed the previous generation. A fresh publish writes the metadata with the chunks in the same transaction. A publish without metadata removes the old metadata.
 
 `library_activity` stores the most recent query time per library. It stores no query text or session ID. Refresh policy determines the activity window (docs/implementation/07 §Refresh policy).
 

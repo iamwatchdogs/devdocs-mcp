@@ -617,6 +617,80 @@ async fn git_fixture_replay_publishes_a_matching_commit_pin() {
 }
 
 #[tokio::test]
+async fn git_add_replaces_corrupt_sync_metadata_while_sync_refuses_it() {
+    let repo_dir = tempdir().unwrap();
+    let repo = docs_repo(repo_dir.path()).unwrap();
+    let url = repo_url(&repo.work_dir);
+    let config = config(&url);
+    let fixture_dir = tempdir().unwrap();
+    git_fixture(&repo, fixture_dir.path());
+    let guard = guard(&config);
+    let db = tempdir().unwrap();
+    let db_path = db.path().join("docs.db");
+    let store = Arc::new(devdocs_testkit::open_migrated(&db_path).unwrap());
+    let run = IngestJob::new(&config, &guard, None).with_git_fixture(fixture_dir.path());
+
+    run.run_git(
+        Arc::clone(&store),
+        &url,
+        "acme",
+        "v1.0.0",
+        GitPin::from("v1.0.0"),
+        repo_dir.path(),
+    )
+    .await
+    .unwrap();
+    devdocs_testkit::open_migrated_and(&db_path, |conn| {
+        conn.execute("UPDATE sync_state SET checked_at = 'invalid'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let error = run
+        .clone()
+        .with_sync()
+        .run_git(
+            Arc::clone(&store),
+            &url,
+            "acme",
+            "v1.0.0",
+            GitPin::from("v1.0.0"),
+            repo_dir.path(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, devdocs_ingest::IngestError::Store(_)),
+        "{error}"
+    );
+    let added = run
+        .clone()
+        .run_git(
+            Arc::clone(&store),
+            &url,
+            "acme",
+            "v1.0.0",
+            GitPin::from("v1.0.0"),
+            repo_dir.path(),
+        )
+        .await
+        .unwrap();
+    assert!(added.chunks > 0);
+    let checked = run
+        .with_sync()
+        .run_git(
+            Arc::clone(&store),
+            &url,
+            "acme",
+            "v1.0.0",
+            GitPin::from("v1.0.0"),
+            repo_dir.path(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(checked.events.unchanged_sources, 1);
+}
+
+#[tokio::test]
 async fn sync_updates_commit_when_git_documents_are_unchanged() {
     let repo_dir = tempdir().unwrap();
     let repo = docs_repo(repo_dir.path()).unwrap();

@@ -1440,6 +1440,48 @@ fn sync_metadata_follows_the_generation_and_unchanged_checks() {
 }
 
 #[test]
+fn terminal_license_withdrawal_takes_precedence_over_a_stale_generation() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let mut sibling = src.clone();
+    sibling.version = "17.0.0".to_owned();
+    let metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [7; 32],
+        etags: Vec::new(),
+        generation: 0,
+    };
+    for record in [&src, &sibling] {
+        rig.store
+            .publish_generation_with_sync(record, &[chunk(0, None, "original")], &metadata)
+            .unwrap();
+    }
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "new")], &metadata)
+        .unwrap();
+    set_row_status(&rig.conn, &sibling.version, "revoked");
+
+    let error = rig
+        .store
+        .publish_generation_with_sync_checked(
+            &src,
+            &[chunk(0, None, "stale")],
+            &metadata,
+            Some(saved.generation),
+        )
+        .unwrap_err();
+    assert_license_refused(error, LicenseStatus::Revoked);
+    let active: i64 = rig
+        .conn
+        .query_row("SELECT COUNT(*) FROM sources WHERE active = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(active, 0, "all library versions must be withdrawn");
+}
+
+#[test]
 fn sync_metadata_failure_rolls_back_content_and_refused_license_cannot_advance_check() {
     use devdocs_store::SyncMetadata;
     let rig = rig();
@@ -1484,7 +1526,167 @@ fn sync_metadata_failure_rolls_back_content_and_refused_license_cannot_advance_c
             status: LicenseStatus::Revoked
         })
     ));
+    assert!(rig.store.sync_metadata(&src).unwrap().is_none());
+    let fingerprint: Vec<u8> = rig
+        .conn
+        .query_row("SELECT fingerprint FROM sync_state", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(fingerprint, saved.fingerprint);
+}
+
+#[test]
+fn unchanged_sync_withdraws_all_versions_when_any_license_is_terminal() {
+    for terminal in ["revoked", "expired", "denied"] {
+        let rig = rig();
+        let src = source(LicenseStatus::ApprovedIndex);
+        let mut sibling = src.clone();
+        sibling.version = "17.0.0".to_owned();
+        let metadata = devdocs_store::SyncMetadata {
+            checked_at: OffsetDateTime::now_utc(),
+            fingerprint: [7; 32],
+            etags: Vec::new(),
+            generation: 0,
+        };
+        for record in [&src, &sibling] {
+            rig.store
+                .publish_generation_with_sync(record, &[chunk(0, None, "original")], &metadata)
+                .unwrap();
+        }
+        let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+        set_row_status(&rig.conn, &src.version, "pending_review");
+        set_row_status(&rig.conn, &sibling.version, terminal);
+
+        assert!(matches!(
+            rig.store.record_unchanged_sync(&src, &saved, &saved.fingerprint),
+            Err(devdocs_store::StoreError::LicenseNotApproved { status }) if status.is_terminal()
+        ));
+        let active: i64 = rig
+            .conn
+            .query_row("SELECT COUNT(*) FROM sources WHERE active = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(active, 0, "all versions withdraw for {terminal}");
+    }
+}
+
+#[test]
+fn unchanged_sync_preserves_active_rows_for_pending_review() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [7; 32],
+        etags: Vec::new(),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    set_row_status(&rig.conn, &src.version, "pending_review");
+
+    assert_license_refused(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+            .unwrap_err(),
+        LicenseStatus::PendingReview,
+    );
     assert_eq!(rig.store.sync_metadata(&src).unwrap().unwrap(), saved);
+}
+
+#[test]
+fn unchanged_sync_withdraws_when_expiry_passes_during_fetch() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [7; 32],
+        etags: Vec::new(),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    rig.conn
+        .execute("UPDATE sources SET license_expires_at = '2000-01-01'", [])
+        .unwrap();
+
+    assert_license_refused(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+            .unwrap_err(),
+        LicenseStatus::Expired,
+    );
+    let (status, active, _, _) = gate_snapshot(&rig.conn);
+    assert_eq!(status, "expired");
+    assert_eq!(active, 0);
+    let expiry_audits: i64 = rig
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key LIKE 'audit:%' AND value LIKE '%auto:expiry%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expiry_audits, 1);
+}
+
+#[test]
+fn publish_withdraws_when_expiry_passes_during_fetch() {
+    for stale in [false, true] {
+        let rig = rig();
+        let src = source(LicenseStatus::ApprovedIndex);
+        let metadata = devdocs_store::SyncMetadata {
+            checked_at: OffsetDateTime::now_utc(),
+            fingerprint: [7; 32],
+            etags: Vec::new(),
+            generation: 0,
+        };
+        rig.store
+            .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+            .unwrap();
+        let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+        if stale {
+            rig.store
+                .publish_generation_with_sync(&src, &[chunk(0, None, "current")], &metadata)
+                .unwrap();
+        }
+        rig.conn
+            .execute("UPDATE sources SET license_expires_at = '2000-01-01'", [])
+            .unwrap();
+
+        assert_license_refused(
+            rig.store
+                .publish_generation_with_sync_checked(
+                    &src,
+                    &[chunk(0, None, "must not publish")],
+                    &metadata,
+                    Some(saved.generation),
+                )
+                .unwrap_err(),
+            LicenseStatus::Expired,
+        );
+        let (status, active, chunks, _) = gate_snapshot(&rig.conn);
+        assert_eq!(status, "expired");
+        assert_eq!(active, 0);
+        assert_eq!(chunks, 1);
+        let text: String = rig
+            .conn
+            .query_row("SELECT text FROM chunks", [], |r| r.get(0))
+            .unwrap();
+        assert!(!text.contains("must not publish"));
+        let audits: i64 = rig
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM meta WHERE key LIKE 'audit:%' AND value LIKE '%auto:expiry%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audits, 1);
+    }
 }
 
 #[test]

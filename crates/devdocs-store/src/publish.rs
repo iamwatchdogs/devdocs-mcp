@@ -75,6 +75,28 @@ enum GenerationGuard {
     Exact(Option<i64>),
 }
 
+fn check_generation(
+    tx: &rusqlite::Transaction<'_>,
+    src: &devdocs_model::SourceRecord,
+    guard: GenerationGuard,
+) -> Result<(), StoreError> {
+    if let GenerationGuard::Exact(expected) = guard {
+        let actual = if let Some(id) = crate::sync::source_id(tx, src)? {
+            Some(tx.query_row(
+                "SELECT generation FROM sources WHERE source_id = ?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )?)
+        } else {
+            None
+        };
+        if actual != expected {
+            return Err(StoreError::SyncGenerationChanged);
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// Replaces one source's chunk set atomically.
     ///
@@ -163,21 +185,6 @@ impl Store {
         let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        if let GenerationGuard::Exact(expected) = expected_generation {
-            let actual = if let Some(id) = crate::sync::source_id(&tx, src)? {
-                Some(tx.query_row(
-                    "SELECT generation FROM sources WHERE source_id = ?1",
-                    [id],
-                    |row| row.get::<_, i64>(0),
-                )?)
-            } else {
-                None
-            };
-            if actual != expected {
-                return Err(StoreError::SyncGenerationChanged);
-            }
-        }
-
         // TOCTOU recheck: the caller-supplied record is stale when any of
         // the library's rows carries a terminal stored state after the
         // fetch gate read it. The withdrawal lands inside this committed
@@ -192,6 +199,15 @@ impl Store {
             tx.commit().map_err(StoreError::Sql)?;
             return Err(StoreError::LicenseNotApproved { status: terminal });
         }
+
+        if crate::license::withdraw_expired_library(&tx, &src.library)? {
+            tx.commit()?;
+            return Err(StoreError::LicenseNotApproved {
+                status: devdocs_model::LicenseStatus::Expired,
+            });
+        }
+
+        check_generation(&tx, src, expected_generation)?;
 
         // A stored `pending_review` is the operator's reopen decision: the
         // refusal writes nothing (dropping `tx` rolls back), so the stale

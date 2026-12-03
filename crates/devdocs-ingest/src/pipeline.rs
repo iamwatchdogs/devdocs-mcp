@@ -1159,7 +1159,11 @@ async fn fingerprint_corpus(
     tokio::time::timeout_at(
         deadline,
         tokio::task::spawn_blocking(move || {
-            let mut input = format!("{}\n{}\n", env!("CARGO_PKG_VERSION"), settings);
+            let mut input = format!(
+                "corpus-fingerprint-v2\n{}\n{}\n",
+                env!("CARGO_PKG_VERSION"),
+                settings
+            );
             let mut sensitive_location = false;
             for doc in &docs {
                 sensitive_location |=
@@ -1168,14 +1172,21 @@ async fn fingerprint_corpus(
                 sensitive_location |= doc.page_url.as_ref().is_some_and(|url| {
                     devdocs_model::redaction::redact(&crate::text::strip_ansi(url)) != *url
                 });
-                for field in [&doc.path, &doc.body] {
+                // Escape locations so hash normalization cannot change their identity.
+                for (field, location) in [(&doc.path, true), (&doc.body, false)] {
                     use std::fmt::Write as _;
                     let clean = devdocs_model::redaction::redact(&crate::text::strip_ansi(field));
+                    let clean = if location {
+                        clean.escape_debug().to_string()
+                    } else {
+                        devdocs_store::canonical_body(&clean).into_owned()
+                    };
                     let _ = write!(input, "{}:{}", clean.len(), clean);
                 }
                 if let Some(url) = &doc.page_url {
                     use std::fmt::Write as _;
                     let clean = devdocs_model::redaction::redact(&crate::text::strip_ansi(url));
+                    let clean = clean.escape_debug().to_string();
                     let _ = write!(input, "{}:{}", clean.len(), clean);
                 } else {
                     input.push_str("none");
@@ -1494,6 +1505,81 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[tokio::test]
+    async fn corpus_fingerprint_preserves_document_boundaries_after_line_ending_normalization() {
+        let document = |path: &str, body: String| PageDocument {
+            path: path.to_owned(),
+            body,
+            page_url: None,
+        };
+        let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
+        let (original, _, _) = fingerprint_corpus(
+            vec![
+                document("a.md", "\r\n".repeat(15)),
+                document("b.md", "new".to_owned()),
+            ],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let (changed, _, _) = fingerprint_corpus(
+            vec![document(
+                "a.md",
+                format!("{}none4:b.md3:new", "\n".repeat(15)),
+            )],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let (normalized, _, _) = fingerprint_corpus(
+            vec![
+                document("a.md", "\n".repeat(15)),
+                document("b.md", "new".to_owned()),
+            ],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert_ne!(original, changed);
+        assert_eq!(original, normalized);
+    }
+
+    #[tokio::test]
+    async fn corpus_fingerprint_distinguishes_line_endings_in_locations() {
+        let document = |path: &str, url: &str| PageDocument {
+            path: path.to_owned(),
+            body: "content".to_owned(),
+            page_url: Some(url.to_owned()),
+        };
+        let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
+        let (original, _, _) = fingerprint_corpus(
+            vec![document("a\r\nb.md", "https://example.test/a\r\nb")],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let (different_path, _, _) = fingerprint_corpus(
+            vec![document("a\nb.md", "https://example.test/a\r\nb")],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let (different_url, _, _) = fingerprint_corpus(
+            vec![document("a\r\nb.md", "https://example.test/a\nb")],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert_ne!(original, different_path);
+        assert_ne!(original, different_url);
+    }
 
     #[tokio::test]
     async fn corpus_fingerprint_excludes_secrets_and_terminal_sequences() {

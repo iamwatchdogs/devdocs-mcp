@@ -222,7 +222,11 @@ impl<'a> IngestJob<'a> {
             None,
             &grant,
         );
-        let (previous, generation) = load_sync_state(&store, &identity).await?;
+        let (previous, generation) = if self.sync {
+            load_sync_state(&store, &identity).await?
+        } else {
+            (None, None)
+        };
         let context = std::sync::Arc::new(std::sync::Mutex::new(SyncContext {
             root: index_url.to_string(),
             previous_etag: self
@@ -308,7 +312,11 @@ impl<'a> IngestJob<'a> {
             version.to_owned()
         };
         let identity = source_record(repo_url, library, &label, SourceKind::Git, None, &grant);
-        let (previous, generation) = load_sync_state(&store, &identity).await?;
+        let (previous, generation) = if self.sync {
+            load_sync_state(&store, &identity).await?
+        } else {
+            (None, None)
+        };
         let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
         let prepared = tokio::time::timeout_at(
             deadline,

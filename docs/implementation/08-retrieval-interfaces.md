@@ -3,7 +3,7 @@ type: guide
 title: Retrieval and Interfaces (L3 + L4)
 description: The hybrid retrieval pipeline, version resolution, budget enforcement, fallback ladder, the result shape, the full CLI contract, and the MCP adapter.
 tags: [devdocs, retrieval, cli, mcp, rrf, max-tokens]
-timestamp: 2026-12-01T00:00:00Z
+timestamp: 2026-12-02T19:05:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -60,7 +60,7 @@ Migration questions: when the query matches a migration pattern ("upgrade", "mig
 
 1. **Symbol exact.** `SELECT ... FROM symbols JOIN chunks` on the normalized identifier. Cheap, decisive for API names. Exact identifiers beat dense retrieval for API names (research: retrieval-design.md §3.1). The rung normalizes the query first: trim it, then strip trailing balanced `(...)`, `[...]`, and `<...>` groups repeatedly (`useRouter()` becomes `useRouter`). Dots stay: `obj.method` keeps its path. The ladder tries, in order: exact, the last dot-segment of a dotted form as a second exact attempt, case-sensitive prefix, case-insensitive. The first non-empty list wins. The rung requests 4× the hit count for fusion headroom, the same shape the FTS rung applies. The case-insensitive rung folds ASCII only — SQLite's NOCASE/LIKE fold ASCII letters, so an identifier cased with non-ASCII letters must match its stored case. When the request resolves to a library (§Version resolution), the rung pins to that library's served version's sources; otherwise it scans the resolved scope.
 2. **FTS5 BM25.** Build the MATCH expression from the query: split on whitespace, drop operators, wrap each token as a quoted literal, append `*` to the last token of each run for prefix matching. Example: query `rewrite proxy request` becomes `"rewrite" "proxy" "request" *`. This construction is a property-tested invariant ([04](04-testing-strategy.md)). Ranking: `bm25(chunks_fts, 5.0, 1.0)` with `LIMIT` at 4× the requested hits for fusion headroom. Attach `snippet(chunks_fts, 1, '⟦', '⟧', '…', 12)` for highlight offsets.
-3. **Vector scan** (feature `embeddings`, phase 3). Embed the query with the same model that built the index, scan `chunks_vec` in-process by hamming distance, take the top 4× hits.
+3. **Vector scan** (feature `embeddings`, phase 3). Embed the query with the same model that built the index, scan `chunks_vec` in-process by hamming distance, take the top 4× hits. Issue `#106` ships the dynamic ONNX Runtime loader (`devdocs-store::ort_runtime`) and startup checks ahead of `#17` and `#20`. Vector schema (`0009_chunks_vec.sql`), ingest embeddings, and hybrid score calculation stay open for `#17` and `#20`.
 
 ## Fusion and budget
 
@@ -163,6 +163,8 @@ Global flags: `--json` (machine output on stdout), `--db <path>`, `--config <pat
 
 `devdocs mcp` serves until the client closes stdin; the server then exits 0 with no error output, also when stdin closes before the initialize handshake. A stdin read failure before the initialize handshake exits 3 and prints the `UPSTREAM_ERROR` envelope on stderr.
 
+When a binary has `--features embeddings` and `index.embeddings = true`, `search`, `add` (`add --kind git` included), and `mcp` call `devdocs-store::ort_runtime::init_ort_environment` first. That call returns the shared `ort::environment::Environment` handle for `fastembed` before store open or ingest. `resolve_ort_library_path` checks non-empty `ORT_DYLIB_PATH` first and then a sibling ONNX Runtime `1.31.0` library next to `devdocs`. Absent or incompatible libraries return `StoreError::EmbeddingsRuntime` as `UPSTREAM_ERROR` (exit `3`).
+
 `add` dispatches on the source kind (docs/implementation/07 §Priority ladder): an explicit `--kind` wins, then the config `[sources.<name>].kind`, then `llms_txt`. Accepted kinds today: `llms_txt` and `git`. For `git` (docs/implementation/07 §Git adapter), the `--version` value is the pin and is required — a value of exactly 40 hex characters pins a commit, anything else pins a tag, and a leading `-` is refused as a `USAGE` error (exit 1) before any git invocation; a non-SHA pin that names no tag fails as a `USAGE` error (exit 1, `GIT_PIN_NOT_TAG`) from the tag fetch; the docs walk reads the config `[ingest] git_extensions` key. A successful `add --json` report carries `commit_sha` (the captured commit, `null` for `llms_txt`), and every `list --json` item carries `commit_sha: string | null`.
 
 Contract properties (research: architecture.md §L4, GEM §5 checklist):
@@ -242,7 +244,7 @@ Stable `UPPER_SNAKE` codes in JSON errors and MCP errors:
 | `NO_RESULT` | 2 | Valid query, nothing served |
 | `PKG_NOT_INDEXED` | 2 | Library or version absent from an explicitly named request. Hint names the add command. A lockfile- or mention-named absent library falls through to the fallback search instead |
 | `FETCH_BLOCKED` | 3 | Fetch guard or license gate refused |
-| `UPSTREAM_ERROR` | 3 | Network, git, parse, or transport read failure |
+| `UPSTREAM_ERROR` | 3 | Network, git, parse, transport read, or embeddings runtime failure |
 | `BUDGET_EXCEEDED` | 4 | Budget consumed with no deliverable content |
 | `HASH_MISMATCH` | 3 | Index drifted. Re-sync suggested |
 | `NOT_AVAILABLE` | 2 | The license gate refused the source: `expired`, `revoked`, or `denied`. Carries `miss_reason: license_blocked`; the hint names `run: devdocs source list` |

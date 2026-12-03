@@ -1,0 +1,114 @@
+//! Offline regression tests for the `embeddings` runtime initialization
+//! check across CLI commands (`search`, `add`).
+
+#![cfg(feature = "embeddings")]
+// Tests use unwrap/expect for setup and asserts; a panic fails the test (tracked in #87).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::{Env, output};
+use serde_json::Value;
+
+fn parse_error_code(stderr: &str) -> String {
+    let envelope: Value = serde_json::from_str(stderr.trim()).expect("stderr is JSON");
+    envelope["error"]
+        .as_str()
+        .expect("error code string")
+        .to_owned()
+}
+
+#[test]
+fn search_with_embeddings_enabled_and_missing_ort_exits_three() {
+    let mut env = Env::new();
+    env.set("DEVDOCS_INDEX_EMBEDDINGS", "true");
+    let mut cmd = env.cmd();
+    cmd.env_remove("ORT_DYLIB_PATH");
+
+    let (code, stdout, stderr) = output(cmd, &["search", "test", "--json"]);
+    assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
+    assert!(stdout.trim().is_empty(), "stdout: {stdout}");
+    assert_eq!(parse_error_code(&stderr), "UPSTREAM_ERROR");
+}
+
+#[test]
+fn search_with_embeddings_enabled_and_invalid_ort_file_exits_three() {
+    let mut env = Env::new();
+    let bogus = env.root.join("bogus-ort.dylib");
+    std::fs::write(&bogus, b"not a shared library").expect("write bogus file");
+    env.set("DEVDOCS_INDEX_EMBEDDINGS", "true");
+    env.set("ORT_DYLIB_PATH", bogus.to_str().expect("bogus path"));
+
+    let (code, stdout, stderr) = output(env.cmd(), &["search", "test", "--json"]);
+    assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
+    assert!(stdout.trim().is_empty(), "stdout: {stdout}");
+    assert_eq!(parse_error_code(&stderr), "UPSTREAM_ERROR");
+}
+
+#[test]
+fn search_with_embeddings_enabled_and_empty_ort_override_exits_three() {
+    let mut env = Env::new();
+    env.set("DEVDOCS_INDEX_EMBEDDINGS", "true");
+    env.set("ORT_DYLIB_PATH", "");
+
+    let (code, stdout, stderr) = output(env.cmd(), &["search", "test", "--json"]);
+    assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
+    assert!(stdout.trim().is_empty(), "stdout: {stdout}");
+    assert_eq!(parse_error_code(&stderr), "UPSTREAM_ERROR");
+}
+
+#[test]
+fn add_with_embeddings_enabled_and_missing_ort_fails_before_network() {
+    let mut env = Env::new();
+    let config = env.root.join("devdocs.toml");
+    std::fs::write(
+        &config,
+        concat!(
+            "[sources.demo]\n",
+            "kind = \"llms_txt\"\n",
+            "url = \"https://example.com/llms.txt\"\n",
+            "license = \"MIT\"\n"
+        ),
+    )
+    .expect("write config");
+    let db = env.root.join("docs.db");
+    env.set("DEVDOCS_INDEX_EMBEDDINGS", "true");
+    let mut cmd = env.cmd();
+    cmd.env_remove("ORT_DYLIB_PATH");
+
+    let (code, stdout, stderr) = output(
+        cmd,
+        &[
+            "add",
+            "https://example.com/llms.txt",
+            "--json",
+            "--config",
+            config.to_str().expect("config path"),
+            "--db",
+            db.to_str().expect("db path"),
+        ],
+    );
+    assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
+    assert!(stdout.trim().is_empty(), "stdout: {stdout}");
+    assert_eq!(parse_error_code(&stderr), "UPSTREAM_ERROR");
+    assert!(
+        !db.exists(),
+        "failed runtime check must not create the database"
+    );
+}
+
+#[test]
+fn search_with_embeddings_disabled_ignores_missing_ort() {
+    let mut env = Env::new();
+    env.set("DEVDOCS_INDEX_EMBEDDINGS", "false");
+    let mut cmd = env.cmd();
+    cmd.env_remove("ORT_DYLIB_PATH");
+
+    let (code, stdout, stderr) = output(
+        cmd,
+        &["search", "test", "--library", "missing-pkg", "--json"],
+    );
+    assert_eq!(code, 2, "stdout: {stdout} stderr: {stderr}");
+    assert!(stdout.trim().is_empty(), "stdout: {stdout}");
+    assert_eq!(parse_error_code(&stderr), "PKG_NOT_INDEXED");
+}

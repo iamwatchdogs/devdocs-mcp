@@ -13,7 +13,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-embeddings = ["dep:fastembed"]
+embeddings = ["dep:fastembed", "dep:ort"]
 
 [dependencies]
 devdocs-model.workspace = true
@@ -26,6 +26,7 @@ blake3.workspace = true
 time.workspace = true
 tracing.workspace = true
 fastembed = { workspace = true, optional = true }
+ort = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true

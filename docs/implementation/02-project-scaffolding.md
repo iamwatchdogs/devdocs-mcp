@@ -3,7 +3,7 @@ type: guide
 title: Project Scaffolding
 description: The exact commands, file tree, Cargo workspace, and config files that create the devdocs repository. Run the steps in order from an empty directory.
 tags: [devdocs, scaffolding, cargo, workspace]
-timestamp: 2026-11-29T15:58:00Z
+timestamp: 2026-12-02T18:45:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -17,7 +17,7 @@ Install these tools before the scaffold step. Verify each with the version comma
 | Tool | Version floor | Install | Verify |
 |---|---|---|---|
 | rustup | latest | https://rustup.rs | `rustup --version` |
-| Rust stable | 1.99.1 | `rustup toolchain install 1.99.1` | `rustc --version` |
+| Rust stable | 1.100.1 | `rustup toolchain install 1.100.1` | `rustc --version` |
 | git | 2.40 or later | system package | `git --version` |
 | just | 1.59.0 | `cargo binstall just` or `brew install just` | `just --version` |
 | lefthook | 2.2.2 | `cargo binstall lefthook` or `brew install lefthook` | `lefthook version` |
@@ -106,7 +106,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.100.1"
 license = "MIT"
 repository = "https://github.com/OWNER/devdocs-mcp"
 
@@ -153,7 +153,8 @@ ignore = "0.4.34"
 # token counting (optional in devdocs-ingest behind `exact-tokens`; see Optional features)
 tiktoken-rs = "0.12.1"
 # embeddings (optional in devdocs-store behind `embeddings`; see Optional features)
-fastembed = "7.5.0"
+fastembed = { version = "7.8.0", default-features = false, features = ["ort-load-dynamic", "fancy-regex"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-24"] }
 # dev
 insta = { version = "1.49.0", features = ["json", "redactions"] }
 proptest = "1.12.0"
@@ -219,9 +220,9 @@ The `[lints] workspace = true` line applies the workspace lint table to every cr
 
 Cargo declares features per crate, not per workspace. Ownership follows the crate that owns the data the dependency feeds:
 
-- `fastembed` lives in `crates/devdocs-store`, optional behind the `embeddings` feature. The store owns the vector tables and the embedding blobs, so it owns the dependency.
+- `fastembed` and `ort` live in `crates/devdocs-store`, optional behind the `embeddings` feature. The store owns `devdocs-store::ort_runtime`, the vector tables, and the embedding blobs, so it owns both dependencies.
 - `tiktoken-rs` lives in `crates/devdocs-ingest`, optional behind the `exact-tokens` feature. It also enables the `tiktoken-rs` feature of `text-splitter`. The ingest pipeline owns token counting ([07](07-ingest-pipeline.md)).
-- `crates/devdocs` declares `exact-tokens` and `embeddings` as forwarding features. Until the store and ingest layers land ([12](12-roadmap-milestones.md)), the binary features are declared but empty so `just features` exercises every build shape. They forward to the owning crates when those layers land.
+- `crates/devdocs` declares `exact-tokens` and `embeddings` as forwarding features. `embeddings` forwards to `devdocs-store/embeddings`. `exact-tokens` stays empty until the ingest layer wires it so `just features` exercises every build shape.
 
 A feature-gated build must still compile with `--no-default-features`. CI checks both states.
 
@@ -244,11 +245,11 @@ The crate graph is acyclic. Enforce it in review with this table. The `context-c
 
 ```toml
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 ```
 
-This file pins the developer and CI toolchain. The workspace MSRV stays at 1.90 in `rust-version`. The reason for the 1.90 floor is in [01](01-tech-stack-decision.md) §Revised decisions. See [03](03-code-quality-toolchain.md) for the MSRV policy.
+This file pins the developer and CI toolchain. The workspace MSRV is also `1.100.1` in `rust-version`. The reason for the `1.100.1` floor is in [01](01-tech-stack-decision.md) §Revised decisions. See [03](03-code-quality-toolchain.md) for the MSRV policy.
 
 ## deny.toml
 

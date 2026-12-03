@@ -117,7 +117,7 @@ mod tests {
             slot: Arc::clone(&slot),
         };
         // Manual polling: `Waker::noop` is stable since 1.85, inside the
-        // 1.90 MSRV.
+        // 1.100.1 MSRV.
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
         let mut buf = [0_u8; 8];
@@ -170,7 +170,7 @@ mod tests {
             );
         }
         let captured = slot.lock().ok().and_then(|mut guard| guard.take());
-        let message = captured.map(|error| error.to_string()).unwrap_or_default();
+        let message = captured.map_or_default(|error| error.to_string());
         assert_eq!(
             message, "failure 1",
             "the slot holds the first error: the second does not replace it"

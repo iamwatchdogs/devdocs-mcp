@@ -16,7 +16,7 @@ use serde::Serialize;
 pub struct IngestEvents {
     /// Sources whose fetched corpus was unchanged.
     pub unchanged_sources: usize,
-    /// Conditional HTTP responses reporting not modified.
+    /// HTTP 304 responses and simulated matches of fixture `ETags`.
     pub not_modified_responses: usize,
     /// Pages ingested.
     pub pages: usize,
@@ -83,7 +83,10 @@ impl IngestEvents {
         );
         let counters = [
             ("unchanged sources", self.unchanged_sources),
-            ("not-modified responses", self.not_modified_responses),
+            (
+                "HTTP 304 responses or simulated fixture ETag matches",
+                self.not_modified_responses,
+            ),
             (
                 "blocks skipped for carrying no content",
                 self.skipped_blocks,

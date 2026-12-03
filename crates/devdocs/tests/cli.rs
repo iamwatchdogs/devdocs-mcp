@@ -1786,6 +1786,44 @@ fn sync_prints_human_readable_refresh_status() {
     assert_eq!(stdout.trim(), "acme latest: current");
 }
 
+#[test]
+fn verbose_sync_labels_simulated_etag_matches_and_keeps_json_counter() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let manifest = fixture.join("manifest.json");
+    let mut responses: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    responses[0]["headers"]["etag"] = serde_json::json!("index-v1");
+    std::fs::write(&manifest, serde_json::to_vec(&responses).unwrap()).unwrap();
+    let config = write_config(&env, true);
+    let body = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{body}refresh_days = 0\n")).unwrap();
+    let db = env.root.join("sync-verbose.db");
+    let args = [
+        "sync",
+        "--verbose",
+        "--json",
+        "--fixture",
+        fixture.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+    ];
+    let (code, _, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(
+        report["results"][0]["ingest"]["events"]["not_modified_responses"],
+        1
+    );
+    assert!(
+        stderr.contains("HTTP 304 responses or simulated fixture ETag matches: 1"),
+        "stderr: {stderr}"
+    );
+}
+
 /// An explicit zero-day interval forces a check on each run.
 #[test]
 fn sync_refresh_override_takes_precedence() {

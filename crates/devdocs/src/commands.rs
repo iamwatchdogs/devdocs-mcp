@@ -281,6 +281,61 @@ pub fn run_add(
     run_add_inner(config, source, version, kind, fixture_dir, record_to, false)
 }
 
+#[derive(Debug)]
+enum AddFailure {
+    License(Error),
+    Other(Error),
+}
+
+impl AddFailure {
+    fn from_gate(error: Error) -> Self {
+        if matches!(
+            error,
+            Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                ..
+            }
+        ) {
+            Self::License(error)
+        } else {
+            Self::Other(error)
+        }
+    }
+
+    fn from_ingest(error: devdocs_ingest::IngestError, sync: bool) -> Self {
+        match error {
+            devdocs_ingest::IngestError::License(error) => Self::from_gate(error),
+            devdocs_ingest::IngestError::Store(StoreError::LicenseNotApproved { status })
+                if sync =>
+            {
+                Self::License(Error::Upstream {
+                    code: UpstreamCode::FetchBlocked,
+                    detail: format!("source license status {status} prevents refresh"),
+                })
+            }
+            devdocs_ingest::IngestError::Store(
+                error @ StoreError::ConfiguredExpiryPassed { .. },
+            ) if sync => Self::License(Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                detail: error.to_string(),
+            }),
+            other => Self::Other(map_ingest_error(other)),
+        }
+    }
+
+    fn into_error(self) -> Error {
+        match self {
+            Self::License(error) | Self::Other(error) => error,
+        }
+    }
+}
+
+impl From<Error> for AddFailure {
+    fn from(error: Error) -> Self {
+        Self::Other(error)
+    }
+}
+
 fn run_add_inner(
     config: &Config,
     source: &str,
@@ -290,6 +345,19 @@ fn run_add_inner(
     record_to: Option<&std::path::Path>,
     sync: bool,
 ) -> Result<serde_json::Value, Error> {
+    run_add_inner_typed(config, source, version, kind, fixture_dir, record_to, sync)
+        .map_err(AddFailure::into_error)
+}
+
+fn run_add_inner_typed(
+    config: &Config,
+    source: &str,
+    version: Option<&str>,
+    kind: Option<&str>,
+    fixture_dir: Option<&std::path::Path>,
+    record_to: Option<&std::path::Path>,
+    sync: bool,
+) -> Result<serde_json::Value, AddFailure> {
     // The replay set and the recorder are opposites — one reads recorded
     // responses, the other writes them — so carrying both is a broken
     // invocation, refused before anything else runs.
@@ -297,7 +365,8 @@ fn run_add_inner(
         return Err(Error::Usage(
             "--fixture replays recorded responses and --record-to records them; pass one, not both"
                 .to_owned(),
-        ));
+        )
+        .into());
     }
     let index_url = Url::parse(source).map_err(|e| Error::Usage(format!("bad source URL: {e}")))?;
 
@@ -307,7 +376,7 @@ fn run_add_inner(
     //    writes no database. The registered path then sweeps the store and
     //    reads its authoritative state.
     let Some(name) = registry_name(config, &index_url)? else {
-        return Err(pending_review_refusal(&index_url));
+        return Err(AddFailure::from_gate(pending_review_refusal(&index_url)));
     };
 
     // 2. The effective kind. `--kind` wins, then the config entry.
@@ -326,7 +395,7 @@ fn run_add_inner(
     if !matches!(effective_kind, "llms_txt" | "git") {
         return Err(Error::Usage(format!(
             "source kind {effective_kind} is not supported yet; this slice ingests llms_txt and git sources only"
-        )));
+        )).into());
     }
 
     if effective_kind == "git" {
@@ -337,20 +406,22 @@ fn run_add_inner(
         if record_to.is_some() {
             return Err(Error::Usage(
                 "--record-to records HTTP responses and does not apply to git sources".to_owned(),
-            ));
+            )
+            .into());
         }
         // The pin must be explicit: there is no "latest" tag to resolve.
         let Some(pin) = version else {
             return Err(Error::Usage(
                 "git sources require --version (a tag or a commit SHA)".to_owned(),
-            ));
+            )
+            .into());
         };
         let store = wiring::open_store(config, false)?;
         let grant = match gate_fetch(&store, config, &index_url) {
             Ok(grant) => grant,
             Err(error) => {
                 withdraw_on_terminal_refusal(&store, config, &index_url)?;
-                return Err(error);
+                return Err(AddFailure::from_gate(error));
             }
         };
         return run_add_git(
@@ -369,7 +440,7 @@ fn run_add_inner(
         Ok(grant) => grant,
         Err(error) => {
             withdraw_on_terminal_refusal(&store, config, &index_url)?;
-            return Err(error);
+            return Err(AddFailure::from_gate(error));
         }
     };
 
@@ -404,12 +475,21 @@ fn run_add_inner(
     // A run that hit the total cap can leave its in-flight segmentation
     // blocking task running; do not wait for it when the runtime drops.
     runtime.shutdown_background();
-    let outcome = result.map_err(map_ingest_error)?;
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let failure = AddFailure::from_ingest(error, sync);
+            if matches!(failure, AddFailure::License(_)) {
+                withdraw_on_terminal_refusal(&store, config, &index_url)?;
+            }
+            return Err(failure);
+        }
+    };
     if let (Some(recorder), Some(dir)) = (&recorder, record_to) {
         recorder.write(dir).map_err(map_ingest_error)?;
         tracing::info!(dir = %dir.display(), "recorded the ingest responses");
     }
-    add_report(&outcome)
+    add_report(&outcome).map_err(AddFailure::from)
 }
 
 /// Runs the git branch of `devdocs add`: the pin is the `--version` value
@@ -433,7 +513,7 @@ fn run_add_git(
     pin: &str,
     fixture_dir: Option<&std::path::Path>,
     sync: bool,
-) -> Result<serde_json::Value, Error> {
+) -> Result<serde_json::Value, AddFailure> {
     let guard = devdocs_ingest::FetchGuard::from_fetch_config(&config.fetch);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -475,8 +555,17 @@ fn run_add_git(
         devdocs_ingest::git::request_shutdown();
     }
     runtime.shutdown_timeout(std::time::Duration::from_secs(5));
-    let outcome = result.map_err(map_ingest_error)?;
-    add_report(&outcome)
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let failure = AddFailure::from_ingest(error, sync);
+            if matches!(failure, AddFailure::License(_)) {
+                withdraw_on_terminal_refusal(store, config, repo_url)?;
+            }
+            return Err(failure);
+        }
+    };
+    add_report(&outcome).map_err(AddFailure::from)
 }
 
 /// The `add --json` report both adapters return; the event report also
@@ -1283,6 +1372,62 @@ mod tests {
             },
             sources,
         }
+    }
+
+    #[test]
+    fn sync_preserves_license_refusals_but_not_fetch_guard_refusals() {
+        use super::AddFailure;
+        use devdocs_ingest::guard::GuardError;
+        use devdocs_model::source::LicenseStatus;
+        use devdocs_store::StoreError;
+
+        let gate_error = Error::Upstream {
+            code: UpstreamCode::FetchBlocked,
+            detail: "license refused at gate".to_owned(),
+        };
+        let failure = AddFailure::from_ingest(IngestError::License(gate_error), true);
+        assert!(
+            matches!(failure, AddFailure::License(Error::Upstream { detail, .. }) if detail == "license refused at gate")
+        );
+
+        let failure = AddFailure::from_ingest(
+            IngestError::Store(StoreError::LicenseNotApproved {
+                status: LicenseStatus::Denied,
+            }),
+            true,
+        );
+        assert!(matches!(
+            failure,
+            AddFailure::License(Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                ..
+            })
+        ));
+
+        let failure = AddFailure::from_ingest(
+            IngestError::Store(StoreError::ConfiguredExpiryPassed {
+                date: "2000-01-01".to_owned(),
+            }),
+            true,
+        );
+        assert!(
+            matches!(failure, AddFailure::License(Error::Upstream { code: UpstreamCode::FetchBlocked, detail }) if detail.contains("2000-01-01"))
+        );
+
+        let failure = AddFailure::from_ingest(
+            IngestError::Guard(GuardError::InvalidScheme {
+                url: "http://example.test".to_owned(),
+                scheme: "http".to_owned(),
+            }),
+            true,
+        );
+        assert!(matches!(
+            failure,
+            AddFailure::Other(Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                ..
+            })
+        ));
     }
 
     /// A failed withdrawal surfaces `UPSTREAM_ERROR`, not `FETCH_BLOCKED`:

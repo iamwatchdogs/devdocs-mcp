@@ -186,6 +186,64 @@ fn sync_git_requires_an_indexed_pin_and_refreshes_it() {
     assert_eq!(report["results"][0]["ingest"]["commit_sha"], repo.tag_sha);
 }
 
+#[test]
+fn sync_uses_stored_kinds_when_config_omits_kind() {
+    let env = Env::new();
+    let repo_dir = env.root.join("repo");
+    std::fs::create_dir_all(&repo_dir).expect("repo dir");
+    let repo = docs_repo(&repo_dir).expect("fixture repo");
+    let url = repo_url(&repo.work_dir);
+    let config = write_git_config(&env, &url);
+    let body = std::fs::read_to_string(&config).expect("config");
+    let kindless = body.replace("kind = \"git\"\n", "");
+    std::fs::write(&config, format!("{kindless}refresh_days = 0\n")).expect("config written");
+    let db = env.root.join("docs.db");
+    let config_path = config.to_str().expect("config path");
+    let db_path = db.to_str().expect("db path");
+    let (code, stdout, stderr) = output(
+        env.cmd(),
+        &[
+            "add",
+            &url,
+            "--version",
+            "v1.0.0",
+            "--kind",
+            "git",
+            "--json",
+            "--config",
+            config_path,
+            "--db",
+            db_path,
+        ],
+    );
+    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
+    let args = ["sync", "--json", "--config", config_path, "--db", db_path];
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    assert_eq!(report["results"][0]["version"], "v1.0.0");
+    assert_eq!(report["results"][0]["ingest"]["commit_sha"], repo.tag_sha);
+
+    let conn = rusqlite::Connection::open(&db).expect("database");
+    conn.execute("INSERT INTO sources(library, version, kind, origin_url, license_status, fetched_at, active) SELECT library, 'http', 'llms_txt', origin_url, license_status, fetched_at, 1 FROM sources WHERE kind = 'git'", []).expect("second kind");
+    std::fs::write(&config, format!("{kindless}refresh_days = 30\n")).expect("config written");
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    let results = report["results"].as_array().expect("results");
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().any(|entry| entry["version"] == "http"));
+    assert!(results.iter().any(|entry| entry["version"] == "v1.0.0"));
+
+    std::fs::write(&config, format!("{body}refresh_days = 30\n")).expect("config written");
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    let results = report["results"].as_array().expect("results");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["version"], "v1.0.0");
+}
+
 /// A git add without `--version` has no pin to resolve: usage error, no
 /// database.
 #[test]

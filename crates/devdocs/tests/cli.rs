@@ -1736,6 +1736,8 @@ fn sync_ingests_a_registered_source_and_skips_it_until_due() {
     let env = Env::new();
     let fixture = write_fixture(&env);
     let config = write_config(&env, true);
+    let body = std::fs::read_to_string(&config).expect("config");
+    std::fs::write(&config, body.replace("kind = \"llms_txt\"\n", "")).expect("config written");
     let db = env.root.join("sync.db");
     let args = [
         "sync",

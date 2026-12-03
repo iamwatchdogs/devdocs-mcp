@@ -482,7 +482,7 @@ fn run_sync_command(
     let config = Config::load(&overrides(cli))?;
     let report = crate::commands::run_sync(&config, library, fixture)?;
     if cli.json {
-        print_line(&report)
+        print_line(&report)?;
     } else {
         for item in &report.results {
             write_stdout_line(&format!(
@@ -490,8 +490,14 @@ fn run_sync_command(
                 item.library, item.version, item.status
             ))?;
         }
-        Ok(())
+        for refusal in &report.refusals {
+            write_stdout_line(&format!("{}: license refused", refusal.library))?;
+        }
     }
+    if let Some(refusal) = report.refusals.first() {
+        return Err(refusal.error.clone());
+    }
+    Ok(())
 }
 
 /// Runs `devdocs list` and prints the source envelope.

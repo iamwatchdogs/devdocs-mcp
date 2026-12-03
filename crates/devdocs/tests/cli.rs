@@ -1872,6 +1872,7 @@ fn sync_blocks_a_denied_source_before_fetching() {
     let db = env.root.join("sync-denied.db");
     let args = [
         "sync",
+        "acme",
         "--fixture",
         fixture.to_str().expect("fixture path"),
         "--json",
@@ -1889,6 +1890,55 @@ fn sync_blocks_a_denied_source_before_fetching() {
     assert_eq!(code, 3, "stderr: {stderr}");
     assert_eq!(stdout, "");
     assert!(stderr.contains("FETCH_BLOCKED"), "stderr: {stderr}");
+}
+
+#[test]
+fn bulk_sync_reports_refusals_and_refreshes_approved_sources_in_any_order() {
+    use std::fmt::Write as _;
+
+    for refused_name in ["aaa", "zzz"] {
+        let env = Env::new();
+        let fixture = write_fixture(&env);
+        let config = write_config(&env, true);
+        let mut body = std::fs::read_to_string(&config).expect("config");
+        write!(body, "\n[sources.{refused_name}]\nurl = \"https://refused.test/llms.txt\"\nlicense = \"MIT\"\nexpires = \"2000-01-01\"\n").expect("write to string");
+        std::fs::write(&config, body).expect("config written");
+        let db = env.root.join("bulk-sync.db");
+        let args = [
+            "sync",
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ];
+        let (code, stdout, stderr) = output(env.cmd(), &args);
+        assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
+        let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+        assert_eq!(report["results"][0]["library"], "acme");
+        assert_eq!(report["results"][0]["status"], "refreshed");
+        assert_eq!(report["refusals"][0]["library"], refused_name);
+        assert!(report["refusals"][0].get("error").is_none());
+        let error: Value = serde_json::from_str(stderr.lines().last().expect("error line"))
+            .unwrap_or_else(|_| panic!("JSON error: {stderr}"));
+        assert_eq!(error["error"], "FETCH_BLOCKED");
+        let text_args = [
+            "sync",
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ];
+        let (code, stdout, stderr) = output(env.cmd(), &text_args);
+        assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
+        assert!(stdout.contains("acme latest: current"), "stdout: {stdout}");
+        assert!(stdout.contains(refused_name), "stdout: {stdout}");
+        assert!(stderr.contains("FETCH_BLOCKED"), "stderr: {stderr}");
+    }
 }
 
 /// An unknown library fails before a fetch can start.

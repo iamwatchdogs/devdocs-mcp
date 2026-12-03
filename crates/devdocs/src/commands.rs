@@ -279,6 +279,7 @@ pub fn run_add(
     record_to: Option<&std::path::Path>,
 ) -> Result<serde_json::Value, Error> {
     run_add_inner(config, source, version, kind, fixture_dir, record_to, false)
+        .map_err(AddFailure::into_error)
 }
 
 #[derive(Debug)]
@@ -337,19 +338,6 @@ impl From<Error> for AddFailure {
 }
 
 fn run_add_inner(
-    config: &Config,
-    source: &str,
-    version: Option<&str>,
-    kind: Option<&str>,
-    fixture_dir: Option<&std::path::Path>,
-    record_to: Option<&std::path::Path>,
-    sync: bool,
-) -> Result<serde_json::Value, Error> {
-    run_add_inner_typed(config, source, version, kind, fixture_dir, record_to, sync)
-        .map_err(AddFailure::into_error)
-}
-
-fn run_add_inner_typed(
     config: &Config,
     source: &str,
     version: Option<&str>,
@@ -619,6 +607,19 @@ pub struct SyncEntry {
 pub struct SyncReport {
     /// Source versions considered, in registry order.
     pub results: Vec<SyncEntry>,
+    /// License refusals encountered during a bulk sync.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<SyncRefusal>,
+}
+
+/// A source that could not be refreshed because its license gate refused it.
+#[derive(Debug, serde::Serialize)]
+pub struct SyncRefusal {
+    /// The registered library name.
+    pub library: String,
+    /// The error returned by the license gate.
+    #[serde(skip)]
+    pub error: Error,
 }
 
 const CORE_REFRESH_DAYS: u32 = 2;
@@ -649,70 +650,127 @@ pub fn run_sync(
         .list_corpus()
         .map_err(|e| wiring::map_store_error(&e))?;
     let project = devdocs_retrieve::resolver::ProjectContext::detect(&project_dir()?);
-    let mut results = Vec::new();
+    let inputs = SyncInputs {
+        config,
+        store: &store,
+        corpus: &corpus,
+        project: &project,
+        fixture,
+    };
+    collect_sync_sources(config, library, |name, source, results| {
+        sync_source(&inputs, name, source, results)
+    })
+}
+
+fn collect_sync_sources(
+    config: &Config,
+    library: Option<&str>,
+    mut sync: impl FnMut(&str, &SourceConfig, &mut Vec<SyncEntry>) -> Result<(), AddFailure>,
+) -> Result<SyncReport, Error> {
+    let mut report = SyncReport {
+        results: Vec::new(),
+        refusals: Vec::new(),
+    };
     for (name, source) in &config.sources {
         if library.is_some_and(|selected| !name.eq_ignore_ascii_case(selected)) {
             continue;
         }
-        let url = source
-            .parsed_url(&format!("sources.{name}"))?
-            .ok_or_else(|| Error::Usage(format!("source `{name}` has no URL")))?;
-        if let Err(error) = gate_fetch(&store, config, &url) {
-            withdraw_on_terminal_refusal(&store, config, &url)?;
-            return Err(error);
-        }
-        let kind = source.kind.as_deref().unwrap_or("llms_txt");
-        let interval = refresh_interval(source, name, &project, &store)?;
-        let versions: Vec<_> = corpus
-            .iter()
-            .filter(|entry| {
-                entry.library.eq_ignore_ascii_case(name)
-                    && entry.kind == kind
-                    && entry.origin_url == url.as_str()
-            })
-            .collect();
-        if versions.is_empty() {
-            if kind == "git" {
-                return Err(Error::Usage(format!(
-                    "source `{name}` has no indexed git pin; use devdocs add with --version first"
-                )));
+        match sync(name, source, &mut report.results) {
+            Ok(()) => {}
+            Err(AddFailure::License(error)) if library.is_none() => {
+                report.refusals.push(SyncRefusal {
+                    library: name.clone(),
+                    error,
+                });
             }
-            let ingest =
-                run_add_inner(config, url.as_str(), None, Some(kind), fixture, None, true)?;
-            results.push(SyncEntry {
-                library: name.clone(),
-                version: "latest".to_owned(),
-                status: "refreshed",
-                ingest: Some(ingest),
-            });
-            continue;
-        }
-        for entry in versions {
-            let due = store
-                .is_sync_due(entry, interval)
-                .map_err(|e| wiring::map_store_error(&e))?;
-            let ingest = if due {
-                Some(run_add_inner(
-                    config,
-                    url.as_str(),
-                    Some(&entry.version),
-                    Some(kind),
-                    fixture,
-                    None,
-                    true,
-                )?)
-            } else {
-                None
-            };
-            results.push(SyncEntry {
-                library: name.clone(),
-                version: entry.version.clone(),
-                status: if due { "refreshed" } else { "current" },
-                ingest,
-            });
+            Err(failure) => return Err(failure.into_error()),
         }
     }
-    Ok(SyncReport { results })
+    Ok(report)
+}
+
+struct SyncInputs<'a> {
+    config: &'a Config,
+    store: &'a Arc<Store>,
+    corpus: &'a [devdocs_model::CorpusEntry],
+    project: &'a devdocs_retrieve::resolver::ProjectContext,
+    fixture: Option<&'a std::path::Path>,
+}
+
+fn sync_source(
+    inputs: &SyncInputs<'_>,
+    name: &str,
+    source: &SourceConfig,
+    results: &mut Vec<SyncEntry>,
+) -> Result<(), AddFailure> {
+    let url = source
+        .parsed_url(&format!("sources.{name}"))?
+        .ok_or_else(|| Error::Usage(format!("source `{name}` has no URL")))?;
+    if let Err(error) = gate_fetch(inputs.store, inputs.config, &url) {
+        withdraw_on_terminal_refusal(inputs.store, inputs.config, &url)?;
+        return Err(AddFailure::from_gate(error));
+    }
+    let kind = source.kind.as_deref().unwrap_or("llms_txt");
+    let interval = refresh_interval(source, name, inputs.project, inputs.store)?;
+    let versions: Vec<_> = inputs
+        .corpus
+        .iter()
+        .filter(|entry| {
+            entry.library.eq_ignore_ascii_case(name)
+                && entry.kind == kind
+                && entry.origin_url == url.as_str()
+        })
+        .collect();
+    if versions.is_empty() {
+        if kind == "git" {
+            return Err(Error::Usage(format!(
+                "source `{name}` has no indexed git pin; use devdocs add with --version first"
+            ))
+            .into());
+        }
+        let ingest = run_add_inner(
+            inputs.config,
+            url.as_str(),
+            None,
+            Some(kind),
+            inputs.fixture,
+            None,
+            true,
+        )?;
+        results.push(SyncEntry {
+            library: name.to_owned(),
+            version: "latest".to_owned(),
+            status: "refreshed",
+            ingest: Some(ingest),
+        });
+        return Ok(());
+    }
+    for entry in versions {
+        let due = inputs
+            .store
+            .is_sync_due(entry, interval)
+            .map_err(|e| wiring::map_store_error(&e))?;
+        let ingest = if due {
+            Some(run_add_inner(
+                inputs.config,
+                url.as_str(),
+                Some(&entry.version),
+                Some(kind),
+                inputs.fixture,
+                None,
+                true,
+            )?)
+        } else {
+            None
+        };
+        results.push(SyncEntry {
+            library: name.to_owned(),
+            version: entry.version.clone(),
+            status: if due { "refreshed" } else { "current" },
+            ingest,
+        });
+    }
+    Ok(())
 }
 
 fn refresh_interval(
@@ -1428,6 +1486,48 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn bulk_sync_retains_successes_when_a_late_license_check_fails() {
+        use super::{AddFailure, SyncEntry, collect_sync_sources};
+        let mut config = config_with_acme();
+        config
+            .sources
+            .insert("zeta".to_owned(), config.sources["acme"].clone());
+        let report = collect_sync_sources(&config, None, |name, _, results| {
+            if name == "acme" {
+                return Err(AddFailure::from_ingest(
+                    IngestError::Store(devdocs_store::StoreError::LicenseNotApproved {
+                        status: devdocs_model::source::LicenseStatus::Denied,
+                    }),
+                    true,
+                ));
+            }
+            results.push(SyncEntry {
+                library: name.to_owned(),
+                version: "latest".to_owned(),
+                status: "refreshed",
+                ingest: None,
+            });
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(report.refusals[0].library, "acme");
+        assert_eq!(report.results[0].library, "zeta");
+
+        let error = collect_sync_sources(&config, Some("acme"), |_, _, _| {
+            Err(AddFailure::from_ingest(
+                IngestError::Store(devdocs_store::StoreError::ConfiguredExpiryPassed {
+                    date: "2000-01-01".to_owned(),
+                }),
+                true,
+            ))
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::Upstream { code: UpstreamCode::FetchBlocked, detail } if detail.contains("2000-01-01"))
+        );
     }
 
     /// A failed withdrawal surfaces `UPSTREAM_ERROR`, not `FETCH_BLOCKED`:

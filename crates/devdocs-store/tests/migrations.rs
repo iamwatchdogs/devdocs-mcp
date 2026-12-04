@@ -82,6 +82,7 @@ fn fresh_database_reaches_the_latest_version_with_all_objects() {
             (7, "0007_session_hashes".to_owned()),
             (8, "0008_search_revision".to_owned()),
             (9, "0009_sync".to_owned()),
+            (10, "0010_root_etag".to_owned()),
         ]
     );
 
@@ -99,7 +100,7 @@ fn fresh_database_reaches_the_latest_version_with_all_objects() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
 
     // The page-url column exists on chunks.
     assert!(
@@ -152,7 +153,7 @@ fn re_migrating_an_up_to_date_database_applies_nothing() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     let created_after: String = conn
         .query_row(
             "SELECT value FROM meta WHERE key = 'schema_created_at'",
@@ -161,4 +162,66 @@ fn re_migrating_an_up_to_date_database_applies_nothing() {
         )
         .unwrap();
     assert_eq!(created_after, created_at, "schema 0001 must not re-run");
+}
+
+#[test]
+fn migration_keeps_only_each_sources_root_validator() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = Connection::open(dir.path().join("docs.db")).unwrap();
+    migrate(&mut conn).unwrap();
+    conn.execute_batch(
+        "DROP TABLE sync_etags;
+         CREATE TABLE sync_etags (source_id INTEGER NOT NULL REFERENCES sync_state(source_id) ON DELETE CASCADE, url TEXT NOT NULL, etag TEXT NOT NULL, PRIMARY KEY(source_id, url));
+         PRAGMA user_version = 9;",
+    ).unwrap();
+    for (number, query) in [(1, "private-value-one"), (2, "private-value-two")] {
+        let url = format!("https://docs.test/llms.txt?key={query}");
+        conn.execute(
+            "INSERT INTO sources(source_id, library, version, kind, origin_url, license_status, fetched_at, active) VALUES (?1, 'acme', '1', 'llms_txt', ?2, 'approved_index', '2026-01-01T00:00:00Z', 1)",
+            rusqlite::params![number, url],
+        ).unwrap();
+        conn.execute("INSERT INTO sync_state(source_id, checked_at, fingerprint) VALUES (?1, '2026-01-01T00:00:00Z', zeroblob(32))", [number]).unwrap();
+        conn.execute(
+            "INSERT INTO sync_etags(source_id, url, etag) VALUES (?1, ?2, ?3)",
+            rusqlite::params![number, url, format!("root-{number}")],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO sync_etags(source_id, url, etag) VALUES (?1, 'https://docs.test/linked?secret=private', 'linked')", [number]).unwrap();
+    }
+    let applied = migrate(&mut conn).unwrap();
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].version, 10);
+    let unsafe_keys: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sync_etags WHERE url <> 'root'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unsafe_keys, 0);
+    assert!(conn.execute(
+        "INSERT INTO sync_etags(source_id, url, etag) VALUES (1, 'https://docs.test/?key=private', 'old-client')",
+        [],
+    ).is_err());
+    assert!(
+        conn.execute(
+            "UPDATE sync_etags SET url = 'https://docs.test/?key=private' WHERE source_id = 1",
+            [],
+        )
+        .is_err()
+    );
+    let mut stmt = conn
+        .prepare("SELECT source_id, etag FROM sync_etags ORDER BY source_id")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![(1, "root-1".to_owned()), (2, "root-2".to_owned())]
+    );
 }

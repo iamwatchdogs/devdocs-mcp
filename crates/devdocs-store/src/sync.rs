@@ -13,8 +13,8 @@ pub struct SyncMetadata {
     pub checked_at: OffsetDateTime,
     /// Hash of the complete prepared corpus before segmentation.
     pub fingerprint: [u8; 32],
-    /// Entity tags keyed by their requested URL.
-    pub etags: Vec<(String, String)>,
+    /// Entity tag for this source's root URL.
+    pub root_etag: Option<String>,
     /// Generation observed when metadata was read. Ignored on publish.
     pub generation: i64,
 }
@@ -41,10 +41,10 @@ pub(crate) fn write_metadata(
         .format(&Rfc3339)?;
     tx.execute("INSERT INTO sync_state(source_id, checked_at, fingerprint) VALUES (?1, ?2, ?3) ON CONFLICT(source_id) DO UPDATE SET checked_at = excluded.checked_at, fingerprint = excluded.fingerprint", params![id, checked_at, &metadata.fingerprint[..]])?;
     tx.execute("DELETE FROM sync_etags WHERE source_id = ?1", [id])?;
-    for (url, etag) in &metadata.etags {
+    if let Some(etag) = &metadata.root_etag {
         tx.execute(
-            "INSERT INTO sync_etags(source_id, url, etag) VALUES (?1, ?2, ?3)",
-            params![id, url, etag],
+            "INSERT INTO sync_etags(source_id, url, etag) VALUES (?1, 'root', ?2)",
+            params![id, etag],
         )?;
     }
     Ok(())
@@ -82,15 +82,17 @@ impl Store {
         let fingerprint: [u8; 32] = fingerprint
             .try_into()
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let mut statement =
-            conn.prepare("SELECT url, etag FROM sync_etags WHERE source_id = ?1 ORDER BY url")?;
-        let etags = statement
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let root_etag = conn
+            .query_row(
+                "SELECT etag FROM sync_etags WHERE source_id = ?1 AND url = 'root'",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
         Ok(Some(SyncMetadata {
             checked_at: OffsetDateTime::parse(&checked_at, &Rfc3339)?,
             fingerprint,
-            etags,
+            root_etag,
             generation,
         }))
     }

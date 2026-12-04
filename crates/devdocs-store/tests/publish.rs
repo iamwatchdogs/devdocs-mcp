@@ -1401,7 +1401,7 @@ fn sync_metadata_follows_the_generation_and_unchanged_checks() {
     let metadata = SyncMetadata {
         checked_at: OffsetDateTime::now_utc(),
         fingerprint: [7; 32],
-        etags: vec![("https://example.test/a".to_owned(), "\"one\"".to_owned())],
+        root_etag: Some("\"one\"".to_owned()),
         generation: 0,
     };
     rig.store
@@ -1409,7 +1409,7 @@ fn sync_metadata_follows_the_generation_and_unchanged_checks() {
         .unwrap();
     let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
     assert_eq!(saved.fingerprint, metadata.fingerprint);
-    assert_eq!(saved.etags, metadata.etags);
+    assert_eq!(saved.root_etag, metadata.root_etag);
     assert!(
         rig.store
             .record_unchanged_sync(&src, &saved, &metadata.fingerprint)
@@ -1448,7 +1448,7 @@ fn terminal_license_withdrawal_takes_precedence_over_a_stale_generation() {
     let metadata = devdocs_store::SyncMetadata {
         checked_at: OffsetDateTime::now_utc(),
         fingerprint: [7; 32],
-        etags: Vec::new(),
+        root_etag: None,
         generation: 0,
     };
     for record in [&src, &sibling] {
@@ -1489,17 +1489,17 @@ fn sync_metadata_failure_rolls_back_content_and_refused_license_cannot_advance_c
     let mut metadata = SyncMetadata {
         checked_at: OffsetDateTime::now_utc(),
         fingerprint: [1; 32],
-        etags: Vec::new(),
+        root_etag: None,
         generation: 0,
     };
     rig.store
         .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
         .unwrap();
     let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
-    metadata.etags = vec![
-        ("same".to_owned(), "one".to_owned()),
-        ("same".to_owned(), "two".to_owned()),
-    ];
+    rig.conn.execute_batch(
+        "CREATE TRIGGER fail_etag BEFORE INSERT ON sync_etags BEGIN SELECT RAISE(FAIL, 'etag failure'); END;"
+    ).unwrap();
+    metadata.root_etag = Some("new".to_owned());
     assert!(
         rig.store
             .publish_generation_with_sync(&src, &[chunk(0, None, "replacement")], &metadata)
@@ -1544,7 +1544,7 @@ fn unchanged_sync_withdraws_all_versions_when_any_license_is_terminal() {
         let metadata = devdocs_store::SyncMetadata {
             checked_at: OffsetDateTime::now_utc(),
             fingerprint: [7; 32],
-            etags: Vec::new(),
+            root_etag: None,
             generation: 0,
         };
         for record in [&src, &sibling] {
@@ -1577,7 +1577,7 @@ fn unchanged_sync_preserves_active_rows_for_pending_review() {
     let metadata = devdocs_store::SyncMetadata {
         checked_at: OffsetDateTime::now_utc(),
         fingerprint: [7; 32],
-        etags: Vec::new(),
+        root_etag: None,
         generation: 0,
     };
     rig.store
@@ -1602,7 +1602,7 @@ fn unchanged_sync_withdraws_when_expiry_passes_during_fetch() {
     let metadata = devdocs_store::SyncMetadata {
         checked_at: OffsetDateTime::now_utc(),
         fingerprint: [7; 32],
-        etags: Vec::new(),
+        root_etag: None,
         generation: 0,
     };
     rig.store
@@ -1641,7 +1641,7 @@ fn publish_withdraws_when_expiry_passes_during_fetch() {
         let metadata = devdocs_store::SyncMetadata {
             checked_at: OffsetDateTime::now_utc(),
             fingerprint: [7; 32],
-            etags: Vec::new(),
+            root_etag: None,
             generation: 0,
         };
         rig.store
@@ -1718,7 +1718,7 @@ fn refresh_due_uses_last_successful_check_before_content_fetch_time() {
     let metadata = SyncMetadata {
         checked_at: OffsetDateTime::now_utc(),
         fingerprint: [3; 32],
-        etags: Vec::new(),
+        root_etag: None,
         generation: 0,
     };
     rig.store
@@ -1736,7 +1736,7 @@ fn zero_day_refresh_is_due_even_when_check_time_is_ahead_of_the_clock() {
     let metadata = SyncMetadata {
         checked_at: OffsetDateTime::now_utc() + time::Duration::days(1),
         fingerprint: [5; 32],
-        etags: Vec::new(),
+        root_etag: None,
         generation: 0,
     };
     rig.store
@@ -1755,7 +1755,7 @@ fn inactive_source_is_due_even_after_a_recent_successful_check() {
     let metadata = SyncMetadata {
         checked_at: OffsetDateTime::now_utc(),
         fingerprint: [4; 32],
-        etags: Vec::new(),
+        root_etag: None,
         generation: 0,
     };
     rig.store
@@ -1777,7 +1777,7 @@ fn unchanged_sync_seeds_expiry_and_preserves_stored_authority() {
     let metadata = SyncMetadata {
         checked_at: OffsetDateTime::now_utc(),
         fingerprint: [9; 32],
-        etags: Vec::new(),
+        root_etag: None,
         generation: 0,
     };
     rig.store
@@ -1813,4 +1813,51 @@ fn unchanged_sync_seeds_expiry_and_preserves_stored_authority() {
             .unwrap()
     );
     assert_eq!(expiry().as_deref(), Some("2099-01-01"));
+}
+
+#[test]
+fn root_validators_are_isolated_for_sources_with_distinct_queries() {
+    let rig = rig();
+    let mut first = source(LicenseStatus::ApprovedIndex);
+    first.origin_url = url::Url::parse("https://example.test/docs?key=private-value-one").unwrap();
+    let mut second = first.clone();
+    second.origin_url = url::Url::parse("https://example.test/docs?key=private-value-two").unwrap();
+    for (record, tag) in [(&first, "first"), (&second, "second")] {
+        let metadata = devdocs_store::SyncMetadata {
+            checked_at: OffsetDateTime::now_utc(),
+            fingerprint: [8; 32],
+            root_etag: Some(tag.to_owned()),
+            generation: 0,
+        };
+        rig.store
+            .publish_generation_with_sync(record, &[chunk(0, None, "body")], &metadata)
+            .unwrap();
+    }
+    assert_eq!(
+        rig.store
+            .sync_metadata(&first)
+            .unwrap()
+            .unwrap()
+            .root_etag
+            .as_deref(),
+        Some("first")
+    );
+    assert_eq!(
+        rig.store
+            .sync_metadata(&second)
+            .unwrap()
+            .unwrap()
+            .root_etag
+            .as_deref(),
+        Some("second")
+    );
+    let keys: Vec<String> = rig
+        .conn
+        .prepare("SELECT url FROM sync_etags ORDER BY source_id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(keys, ["root", "root"]);
 }

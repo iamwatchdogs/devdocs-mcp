@@ -1392,3 +1392,232 @@ fn fetched_at_is_rfc3339_utc() {
     let delta = parsed - OffsetDateTime::from_unix_timestamp(1_760_000_000).unwrap();
     assert!(delta.abs() < StdDuration::from_secs(1));
 }
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn embeddings_round_trip_and_replace_atomically() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedEmbed);
+    let vectors = [QuantizedVector::from_f32(&[3.0, -4.0, 0.0]).unwrap()];
+    rig.store
+        .publish_generation_with_embeddings(&src, &[chunk(0, None, "old")], &vectors, "model-v1")
+        .unwrap();
+    let (blob, dims): (Vec<u8>, i64) = rig
+        .conn
+        .query_row("SELECT vec, dims FROM chunks_vec", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(dims, 3);
+    assert_eq!(blob, [vec![0b101], 5.0_f32.to_le_bytes().to_vec()].concat());
+    let mut other = src.clone();
+    other.version = "2".to_owned();
+    rig.store
+        .publish_generation_with_embeddings(
+            &other,
+            &[chunk(0, None, "other")],
+            &vectors,
+            "model-v1",
+        )
+        .unwrap();
+    assert!(
+        rig.store
+            .publish_generation_with_embeddings(
+                &src,
+                &[chunk(0, None, "new")],
+                &vectors,
+                "model-v2"
+            )
+            .is_err()
+    );
+    let text: String = rig
+        .conn
+        .query_row(
+            "SELECT text FROM chunks JOIN sources USING(source_id) WHERE version = '16.2.9'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(text.contains("old"));
+    let count: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn embeddings_require_valid_vectors_and_license() {
+    use devdocs_store::{QuantizedVector, StoreError};
+    assert!(QuantizedVector::from_f32(&[f32::NAN]).is_err());
+    assert!(QuantizedVector::from_f32(&[f32::INFINITY]).is_err());
+    assert!(QuantizedVector::from_f32(&[f32::MAX, f32::MAX]).is_err());
+    assert!(QuantizedVector::from_f32(&[]).is_err());
+    let rig = rig();
+    let vector = QuantizedVector::from_f32(&[1.0]).unwrap();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let chunks = [chunk(0, None, "old")];
+    assert!(matches!(
+        rig.store
+            .publish_generation_with_embeddings(&src, &chunks, &[vector], "model-v1"),
+        Err(StoreError::EmbeddingsNotApproved { .. })
+    ));
+    let count: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn vectors_follow_the_exact_source_key_when_library_names_differ_in_case() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let lower = source(LicenseStatus::ApprovedEmbed);
+    let mut upper = lower.clone();
+    upper.library = "NEXT.JS".to_owned();
+    let first = QuantizedVector::from_f32(&[1.0]).unwrap();
+    let second = QuantizedVector::from_f32(&[-2.0]).unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &lower,
+            &[chunk(0, None, "lower")],
+            &[first],
+            "model-v1",
+        )
+        .unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &upper,
+            &[chunk(0, None, "upper")],
+            &[second],
+            "model-v1",
+        )
+        .unwrap();
+    let blobs: Vec<(String, Vec<u8>)> = rig.conn.prepare("SELECT s.library, v.vec FROM sources s JOIN chunks c USING(source_id) JOIN chunks_vec v USING(chunk_id) ORDER BY s.library").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(
+        blobs[0],
+        (
+            "NEXT.JS".to_owned(),
+            [vec![0], 2.0_f32.to_le_bytes().to_vec()].concat()
+        )
+    );
+    assert_eq!(
+        blobs[1],
+        (
+            "next.js".to_owned(),
+            [vec![1], 1.0_f32.to_le_bytes().to_vec()].concat()
+        )
+    );
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn a_zero_vector_has_a_zero_norm() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let vector = QuantizedVector::from_f32(&[0.0, -0.0]).unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &source(LicenseStatus::ApprovedEmbed),
+            &[chunk(0, None, "zero")],
+            &[vector],
+            "model-v1",
+        )
+        .unwrap();
+    let blob: Vec<u8> = rig
+        .conn
+        .query_row("SELECT vec FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(blob, [vec![0b11], 0.0_f32.to_le_bytes().to_vec()].concat());
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn stale_embed_approval_cannot_override_stored_index_only_grant() {
+    use devdocs_store::{QuantizedVector, StoreError};
+    let rig = rig();
+    let stored = source(LicenseStatus::ApprovedIndex);
+    rig.store
+        .publish_generation(&stored, &[chunk(0, None, "old")])
+        .unwrap();
+    let stale = source(LicenseStatus::ApprovedEmbed);
+    let vector = QuantizedVector::from_f32(&[1.0]).unwrap();
+    let error = rig
+        .store
+        .publish_generation_with_embeddings(&stale, &[chunk(0, None, "new")], &[vector], "model-v1")
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        StoreError::EmbeddingsNotApproved {
+            status: LicenseStatus::ApprovedIndex
+        }
+    ));
+    let text: String = rig
+        .conn
+        .query_row("SELECT text FROM chunks", [], |row| row.get(0))
+        .unwrap();
+    assert!(text.contains("old"));
+    let vectors: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(vectors, 0);
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn empty_embedding_refresh_removes_previous_chunks_and_vectors() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let record = source(LicenseStatus::ApprovedEmbed);
+    let vector = QuantizedVector::from_f32(&[1.0]).unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &record,
+            &[chunk(0, None, "old")],
+            &[vector],
+            "model-v1",
+        )
+        .unwrap();
+    rig.store
+        .publish_generation_with_embeddings(&record, &[], &[], "model-v1")
+        .unwrap();
+    let chunks: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks", [], |row| row.get(0))
+        .unwrap();
+    let vectors: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!((chunks, vectors), (0, 0));
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn publish_without_embeddings_replaces_existing_vectors() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let record = source(LicenseStatus::ApprovedEmbed);
+    let vector = QuantizedVector::from_f32(&[1.0]).unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &record,
+            &[chunk(0, None, "old")],
+            &[vector],
+            "model-v1",
+        )
+        .unwrap();
+    rig.store
+        .publish_generation(&record, &[chunk(0, None, "new")])
+        .unwrap();
+    let vectors: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(vectors, 0);
+}

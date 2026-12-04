@@ -78,6 +78,7 @@ fn fresh_database_reaches_the_latest_version_with_all_objects() {
             (6, "0006_chunk_extractor".to_owned()),
             (7, "0007_session_hashes".to_owned()),
             (8, "0008_search_revision".to_owned()),
+            (9, "0009_chunks_vec".to_owned()),
         ]
     );
 
@@ -95,7 +96,10 @@ fn fresh_database_reaches_the_latest_version_with_all_objects() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
+
+    assert!(column_exists(&conn, "chunks_vec", "vec"));
+    assert!(column_exists(&conn, "chunks_vec", "dims"));
 
     // The page-url column exists on chunks.
     assert!(
@@ -148,7 +152,7 @@ fn re_migrating_an_up_to_date_database_applies_nothing() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
     let created_after: String = conn
         .query_row(
             "SELECT value FROM meta WHERE key = 'schema_created_at'",
@@ -157,4 +161,39 @@ fn re_migrating_an_up_to_date_database_applies_nothing() {
         )
         .unwrap();
     assert_eq!(created_after, created_at, "schema 0001 must not re-run");
+}
+
+/// Measures SQLite pages used by 100,000 vectors in the shipped schema.
+#[test]
+fn one_hundred_thousand_vectors_fit_in_low_tens_of_megabytes() {
+    const COUNT: i64 = 100_000;
+    const DIMENSIONS: i64 = 384;
+    const BLOB_BYTES: usize = 384 / 8 + 4;
+    const MAX_BYTES: i64 = 20 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = Connection::open(dir.path().join("vectors.db")).unwrap();
+    migrate(&mut conn).unwrap();
+    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    let tx = conn.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO chunks_vec(chunk_id, vec, dims) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        let blob = vec![0_u8; BLOB_BYTES];
+        for id in 1..=COUNT {
+            insert
+                .execute(rusqlite::params![id, blob, DIMENSIONS])
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    let pages: i64 = conn
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    let page_bytes: i64 = conn
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .unwrap();
+    let bytes = pages * page_bytes;
+    println!("100,000 vector rows and schema: {bytes} bytes");
+    assert!(bytes <= MAX_BYTES, "100,000 vectors use {bytes} bytes");
 }

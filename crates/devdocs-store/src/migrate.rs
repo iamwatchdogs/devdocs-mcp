@@ -94,6 +94,15 @@ const MIGRATIONS: &[EmbeddedMigration] = &[
         )),
         destructive: false,
     },
+    EmbeddedMigration {
+        version: 9,
+        name: "0009_chunks_vec",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/migrations/0009_chunks_vec.sql"
+        )),
+        destructive: false,
+    },
 ];
 
 /// How many migrations ship with the store, in application order.
@@ -327,7 +336,7 @@ mod tests {
         assert_eq!(applied.len(), 1);
     }
 
-    /// The shipped run ends at `user_version` 7, adds the `chunks.page_url`
+    /// The shipped run ends at `user_version` 9, adds the `chunks.page_url`
     /// column, the quarantine flags, and the chunk extractor, and
     /// re-running on the migrated database applies nothing.
     #[test]
@@ -341,7 +350,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
 
         let page_url: i64 = conn
             .query_row(

@@ -7,6 +7,19 @@ use devdocs_model::LicenseStatus;
 /// Everything that can fail inside the store.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// The supplied embeddings or their identity are invalid.
+    #[cfg(feature = "embeddings")]
+    #[error("invalid embeddings: {0}")]
+    InvalidEmbeddings(&'static str),
+
+    /// A source does not grant permission to produce embeddings.
+    #[cfg(feature = "embeddings")]
+    #[error("license status {status} does not allow embeddings")]
+    EmbeddingsNotApproved {
+        /// The refusing status.
+        status: LicenseStatus,
+    },
+
     /// A session search exceeded its temporary storage allowance.
     #[error("session search exceeded temporary storage; narrow the query")]
     SearchSpillFull,

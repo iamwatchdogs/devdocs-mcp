@@ -5,6 +5,8 @@
 //! `Mutex<Connection>`; async callers reach it through
 //! `tokio::task::spawn_blocking` and release the guard before every await.
 
+#[cfg(feature = "embeddings")]
+mod embeddings;
 mod error;
 mod fschecks;
 mod hash;
@@ -21,6 +23,8 @@ mod session;
 mod spill;
 mod store;
 
+#[cfg(feature = "embeddings")]
+pub use embeddings::QuantizedVector;
 pub use error::StoreError;
 pub use hash::{canonical_body, content_hash, fast_hash};
 pub use migrate::{

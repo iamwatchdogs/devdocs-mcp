@@ -721,56 +721,75 @@ fn sync_source(
         })
         .collect();
     if versions.is_empty() {
-        let kind = source.kind.as_deref().unwrap_or("llms_txt");
-        if kind == "git" {
-            return Err(Error::Usage(format!(
-                "source `{name}` has no indexed git pin; use devdocs add with --version first"
-            ))
-            .into());
+        results.push(sync_new_source(inputs, name, source, &url)?);
+    } else {
+        for entry in versions {
+            results.push(sync_indexed_source(inputs, name, entry, &url, interval)?);
         }
-        let ingest = run_add_inner(
+    }
+    Ok(())
+}
+
+fn sync_new_source(
+    inputs: &SyncInputs<'_>,
+    name: &str,
+    source: &SourceConfig,
+    url: &Url,
+) -> Result<SyncEntry, AddFailure> {
+    let kind = source.kind.as_deref().unwrap_or("llms_txt");
+    if kind == "git" {
+        return Err(Error::Usage(format!(
+            "source `{name}` has no indexed git pin; use devdocs add with --version first"
+        ))
+        .into());
+    }
+    let ingest = run_add_inner(
+        inputs.config,
+        url.as_str(),
+        None,
+        Some(kind),
+        inputs.fixture,
+        None,
+        true,
+    )?;
+    Ok(SyncEntry {
+        library: name.to_owned(),
+        version: "latest".to_owned(),
+        status: "refreshed",
+        ingest: Some(ingest),
+    })
+}
+
+fn sync_indexed_source(
+    inputs: &SyncInputs<'_>,
+    name: &str,
+    entry: &devdocs_model::CorpusEntry,
+    url: &Url,
+    interval: u32,
+) -> Result<SyncEntry, AddFailure> {
+    let due = inputs
+        .store
+        .is_sync_due(entry, interval)
+        .map_err(|e| wiring::map_store_error(&e))?;
+    let ingest = if due {
+        Some(run_add_inner(
             inputs.config,
             url.as_str(),
-            None,
-            Some(kind),
+            Some(&entry.version),
+            Some(&entry.kind),
             inputs.fixture,
             None,
             true,
-        )?;
-        results.push(SyncEntry {
-            library: name.to_owned(),
-            version: "latest".to_owned(),
-            status: "refreshed",
-            ingest: Some(ingest),
-        });
-        return Ok(());
-    }
-    for entry in versions {
-        let due = inputs
-            .store
-            .is_sync_due(entry, interval)
-            .map_err(|e| wiring::map_store_error(&e))?;
-        let ingest = if due {
-            Some(run_add_inner(
-                inputs.config,
-                url.as_str(),
-                Some(&entry.version),
-                Some(&entry.kind),
-                inputs.fixture,
-                None,
-                true,
-            )?)
-        } else {
-            None
-        };
-        results.push(SyncEntry {
-            library: name.to_owned(),
-            version: entry.version.clone(),
-            status: if due { "refreshed" } else { "current" },
-            ingest,
-        });
-    }
-    Ok(())
+        )?)
+    } else {
+        None
+    };
+    Ok(SyncEntry {
+        library: name.to_owned(),
+        version: entry.version.clone(),
+        status: if due { "refreshed" } else { "current" },
+        ingest,
+    })
 }
 
 fn refresh_interval(

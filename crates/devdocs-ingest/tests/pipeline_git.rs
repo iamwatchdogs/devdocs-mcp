@@ -616,6 +616,23 @@ async fn git_fixture_replay_publishes_a_matching_commit_pin() {
     assert_commit_provenance(&replay_store, &url, &repo.tag_sha);
 }
 
+async fn run_git_replay(
+    job: IngestJob<'_>,
+    store: &Arc<devdocs_store::Store>,
+    url: &Url,
+    repo_dir: &Path,
+) -> Result<devdocs_ingest::IngestOutcome, devdocs_ingest::IngestError> {
+    job.run_git(
+        Arc::clone(store),
+        url,
+        "acme",
+        "v1.0.0",
+        GitPin::from("v1.0.0"),
+        repo_dir,
+    )
+    .await
+}
+
 #[tokio::test]
 async fn git_add_replaces_corrupt_sync_metadata_while_sync_refuses_it() {
     let repo_dir = tempdir().unwrap();
@@ -630,61 +647,26 @@ async fn git_add_replaces_corrupt_sync_metadata_while_sync_refuses_it() {
     let store = Arc::new(devdocs_testkit::open_migrated(&db_path).unwrap());
     let run = IngestJob::new(&config, &guard, None).with_git_fixture(fixture_dir.path());
 
-    run.run_git(
-        Arc::clone(&store),
-        &url,
-        "acme",
-        "v1.0.0",
-        GitPin::from("v1.0.0"),
-        repo_dir.path(),
-    )
-    .await
-    .unwrap();
+    run_git_replay(run.clone(), &store, &url, repo_dir.path())
+        .await
+        .unwrap();
     devdocs_testkit::open_migrated_and(&db_path, |conn| {
         conn.execute("UPDATE sync_state SET checked_at = 'invalid'", [])?;
         Ok(())
     })
     .unwrap();
-    let error = run
-        .clone()
-        .with_sync()
-        .run_git(
-            Arc::clone(&store),
-            &url,
-            "acme",
-            "v1.0.0",
-            GitPin::from("v1.0.0"),
-            repo_dir.path(),
-        )
+    let error = run_git_replay(run.clone().with_sync(), &store, &url, repo_dir.path())
         .await
         .unwrap_err();
     assert!(
         matches!(error, devdocs_ingest::IngestError::Store(_)),
         "{error}"
     );
-    let added = run
-        .clone()
-        .run_git(
-            Arc::clone(&store),
-            &url,
-            "acme",
-            "v1.0.0",
-            GitPin::from("v1.0.0"),
-            repo_dir.path(),
-        )
+    let added = run_git_replay(run.clone(), &store, &url, repo_dir.path())
         .await
         .unwrap();
     assert!(added.chunks > 0);
-    let checked = run
-        .with_sync()
-        .run_git(
-            Arc::clone(&store),
-            &url,
-            "acme",
-            "v1.0.0",
-            GitPin::from("v1.0.0"),
-            repo_dir.path(),
-        )
+    let checked = run_git_replay(run.with_sync(), &store, &url, repo_dir.path())
         .await
         .unwrap();
     assert_eq!(checked.events.unchanged_sources, 1);

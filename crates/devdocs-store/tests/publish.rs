@@ -1482,7 +1482,7 @@ fn terminal_license_withdrawal_takes_precedence_over_a_stale_generation() {
 }
 
 #[test]
-fn sync_metadata_failure_rolls_back_content_and_refused_license_cannot_advance_check() {
+fn sync_metadata_failure_rolls_back_content() {
     use devdocs_store::SyncMetadata;
     let rig = rig();
     let src = source(LicenseStatus::ApprovedIndex);
@@ -1516,6 +1516,22 @@ fn sync_metadata_failure_rolls_back_content_and_refused_license_cannot_advance_c
             .text
             .contains("original")
     );
+}
+
+#[test]
+fn refused_license_cannot_advance_unchanged_sync() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [1; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
     rig.conn
         .execute("UPDATE sources SET license_status = 'revoked'", [])
         .unwrap();
@@ -1595,6 +1611,17 @@ fn unchanged_sync_preserves_active_rows_for_pending_review() {
     assert_eq!(rig.store.sync_metadata(&src).unwrap().unwrap(), saved);
 }
 
+fn assert_one_expiry_audit(conn: &Connection) {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key LIKE 'audit:%' AND value LIKE '%auto:expiry%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
 #[test]
 fn unchanged_sync_withdraws_when_expiry_passes_during_fetch() {
     let rig = rig();
@@ -1622,15 +1649,7 @@ fn unchanged_sync_withdraws_when_expiry_passes_during_fetch() {
     let (status, active, _, _) = gate_snapshot(&rig.conn);
     assert_eq!(status, "expired");
     assert_eq!(active, 0);
-    let expiry_audits: i64 = rig
-        .conn
-        .query_row(
-            "SELECT COUNT(*) FROM meta WHERE key LIKE 'audit:%' AND value LIKE '%auto:expiry%'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(expiry_audits, 1);
+    assert_one_expiry_audit(&rig.conn);
 }
 
 #[test]
@@ -1677,15 +1696,7 @@ fn publish_withdraws_when_expiry_passes_during_fetch() {
             .query_row("SELECT text FROM chunks", [], |r| r.get(0))
             .unwrap();
         assert!(!text.contains("must not publish"));
-        let audits: i64 = rig
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM meta WHERE key LIKE 'audit:%' AND value LIKE '%auto:expiry%'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(audits, 1);
+        assert_one_expiry_audit(&rig.conn);
     }
 }
 

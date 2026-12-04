@@ -186,6 +186,12 @@ fn sync_git_requires_an_indexed_pin_and_refreshes_it() {
     assert_eq!(report["results"][0]["ingest"]["commit_sha"], repo.tag_sha);
 }
 
+fn sync_report(env: &Env, args: &[&str]) -> Value {
+    let (code, stdout, stderr) = output(env.cmd(), args);
+    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
+    serde_json::from_str(stdout.trim()).expect("JSON report")
+}
+
 #[test]
 fn sync_uses_stored_kinds_when_config_omits_kind() {
     let env = Env::new();
@@ -218,27 +224,21 @@ fn sync_uses_stored_kinds_when_config_omits_kind() {
     );
     assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
     let args = ["sync", "--json", "--config", config_path, "--db", db_path];
-    let (code, stdout, stderr) = output(env.cmd(), &args);
-    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
-    let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    let report = sync_report(&env, &args);
     assert_eq!(report["results"][0]["version"], "v1.0.0");
     assert_eq!(report["results"][0]["ingest"]["commit_sha"], repo.tag_sha);
 
     let conn = rusqlite::Connection::open(&db).expect("database");
     conn.execute("INSERT INTO sources(library, version, kind, origin_url, license_status, fetched_at, active) SELECT library, 'http', 'llms_txt', origin_url, license_status, fetched_at, 1 FROM sources WHERE kind = 'git'", []).expect("second kind");
     std::fs::write(&config, format!("{kindless}refresh_days = 30\n")).expect("config written");
-    let (code, stdout, stderr) = output(env.cmd(), &args);
-    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
-    let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    let report = sync_report(&env, &args);
     let results = report["results"].as_array().expect("results");
     assert_eq!(results.len(), 2);
     assert!(results.iter().any(|entry| entry["version"] == "http"));
     assert!(results.iter().any(|entry| entry["version"] == "v1.0.0"));
 
     std::fs::write(&config, format!("{body}refresh_days = 30\n")).expect("config written");
-    let (code, stdout, stderr) = output(env.cmd(), &args);
-    assert_eq!(code, 0, "stdout: {stdout} stderr: {stderr}");
-    let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    let report = sync_report(&env, &args);
     let results = report["results"].as_array().expect("results");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0]["version"], "v1.0.0");

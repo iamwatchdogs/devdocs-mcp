@@ -164,11 +164,7 @@ fn re_migrating_an_up_to_date_database_applies_nothing() {
     assert_eq!(created_after, created_at, "schema 0001 must not re-run");
 }
 
-#[test]
-fn migration_keeps_only_each_sources_root_validator() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut conn = Connection::open(dir.path().join("docs.db")).unwrap();
-    migrate(&mut conn).unwrap();
+fn seed_version_nine_validators(conn: &Connection) {
     conn.execute_batch(
         "DROP TABLE sync_etags;
          CREATE TABLE sync_etags (source_id INTEGER NOT NULL REFERENCES sync_state(source_id) ON DELETE CASCADE, url TEXT NOT NULL, etag TEXT NOT NULL, PRIMARY KEY(source_id, url));
@@ -188,6 +184,14 @@ fn migration_keeps_only_each_sources_root_validator() {
         .unwrap();
         conn.execute("INSERT INTO sync_etags(source_id, url, etag) VALUES (?1, 'https://docs.test/linked?secret=private', 'linked')", [number]).unwrap();
     }
+}
+
+#[test]
+fn migration_keeps_only_each_sources_root_validator() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = Connection::open(dir.path().join("docs.db")).unwrap();
+    migrate(&mut conn).unwrap();
+    seed_version_nine_validators(&conn);
     let applied = migrate(&mut conn).unwrap();
     assert_eq!(applied.len(), 1);
     assert_eq!(applied[0].version, 10);

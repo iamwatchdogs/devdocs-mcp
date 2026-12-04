@@ -50,6 +50,28 @@ pub(crate) fn write_metadata(
     Ok(())
 }
 
+fn write_unchanged_source(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    src: &SourceRecord,
+    metadata: &SyncMetadata,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE sources SET license_expires_at = COALESCE(license_expires_at, \
+         (SELECT MAX(license_expires_at) FROM sources WHERE library = ?1 COLLATE NOCASE), ?2), \
+         commit_sha = ?3, license = ?4, generation = generation + 1 \
+         WHERE source_id = ?5",
+        params![
+            src.library,
+            src.license_expires_at,
+            src.commit_sha,
+            src.license,
+            id
+        ],
+    )?;
+    write_metadata(tx, id, metadata)
+}
+
 impl Store {
     /// Reads the current generation, including sources without sync metadata.
     pub fn source_generation(&self, src: &SourceRecord) -> Result<Option<i64>, StoreError> {
@@ -134,20 +156,7 @@ impl Store {
             return Ok(false);
         }
         crate::publish::refuse_passed_configured_seed(&tx, src)?;
-        tx.execute(
-            "UPDATE sources SET license_expires_at = COALESCE(license_expires_at, \
-             (SELECT MAX(license_expires_at) FROM sources WHERE library = ?1 COLLATE NOCASE), ?2), \
-             commit_sha = ?3, license = ?4, generation = generation + 1 \
-             WHERE source_id = ?5",
-            params![
-                src.library,
-                src.license_expires_at,
-                src.commit_sha,
-                src.license,
-                id
-            ],
-        )?;
-        write_metadata(&tx, id, metadata)?;
+        write_unchanged_source(&tx, id, src, metadata)?;
         tx.commit()?;
         Ok(true)
     }

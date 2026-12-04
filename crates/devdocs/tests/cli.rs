@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::{Env, output};
 use serde_json::Value;
@@ -1759,6 +1759,97 @@ fn sync_ingests_a_registered_source_and_skips_it_until_due() {
     assert_eq!(code, 0, "stderr: {stderr}");
     let second: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
     assert_eq!(second["results"][0]["status"], "current");
+}
+
+fn run_fixture_sync(env: &Env, fixture: &Path, config: &Path, db: &Path) -> (i32, String, String) {
+    output(
+        env.cmd(),
+        &[
+            "sync",
+            "acme",
+            "--json",
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    )
+}
+
+fn assert_fixture_sync_fails(env: &Env, fixture: &Path, config: &Path, db: &Path) {
+    let (code, stdout, stderr) = run_fixture_sync(env, fixture, config, db);
+    assert_eq!(code, 3, "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("fixture"), "stderr: {stderr}");
+}
+
+fn search_acme_client(env: &Env, config: &Path, db: &Path) -> Value {
+    let (code, stdout, stderr) = output(
+        env.cmd(),
+        &[
+            "search",
+            "client",
+            "--library",
+            "acme",
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+    report["results"].clone()
+}
+
+fn active_sync_chunks(conn: &rusqlite::Connection) -> Vec<(i64, String)> {
+    let mut statement = conn
+        .prepare(
+            "SELECT chunks.chunk_id, chunks.text FROM chunks JOIN sources USING (source_id) \
+         WHERE sources.active = 1 ORDER BY chunks.chunk_id",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+#[test]
+fn sync_propagates_ingest_failures_and_keeps_existing_content() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let missing = env.root.join("missing-fixture");
+    let config = write_config(&env, true);
+    let body = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{body}refresh_days = 0\n[sources.aaa]\nurl = \"https://denied.test/llms.txt\"\nlicense = \"MIT\"\nexpires = \"2000-01-01\"\n")).unwrap();
+    let db = env.root.join("sync-failure.db");
+    assert_fixture_sync_fails(&env, &missing, &config, &db);
+
+    let (code, stdout, stderr) = run_fixture_sync(&env, &fixture, &config, &db);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(report["results"][0]["library"], "acme");
+    devdocs_testkit::approve_source_to(
+        &db,
+        "acme",
+        devdocs_model::LicenseStatus::ApprovedSnippet,
+        "test",
+    )
+    .unwrap();
+    let results_before = search_acme_client(&env, &config, &db);
+    assert_ne!(results_before.as_array().unwrap().len(), 0);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let before = active_sync_chunks(&conn);
+    assert_ne!(before, Vec::new());
+
+    assert_fixture_sync_fails(&env, &missing, &config, &db);
+    assert_eq!(active_sync_chunks(&conn), before);
+    assert_eq!(search_acme_client(&env, &config, &db), results_before);
 }
 
 #[test]

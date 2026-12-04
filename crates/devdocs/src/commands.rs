@@ -1468,6 +1468,14 @@ mod tests {
         );
 
         let failure = AddFailure::from_ingest(
+            IngestError::License(Error::Usage("invalid source config".to_owned())),
+            true,
+        );
+        assert!(
+            matches!(failure, AddFailure::Other(Error::Usage(detail)) if detail == "invalid source config")
+        );
+
+        let failure = AddFailure::from_ingest(
             IngestError::Store(StoreError::LicenseNotApproved {
                 status: LicenseStatus::Denied,
             }),

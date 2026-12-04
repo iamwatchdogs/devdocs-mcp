@@ -370,3 +370,46 @@ async fn sync_revalidates_index_checks_linked_pages_and_keeps_old_generation_on_
         0
     );
 }
+
+#[tokio::test]
+async fn sync_revalidates_distinct_query_sources_with_their_own_etags() {
+    use wiremock::matchers::{header, query_param};
+
+    let server = MockServer::start().await;
+    for (query, etag) in [("private-one", "\"first\""), ("private-two", "\"second\"")] {
+        Mock::given(path("/llms.txt"))
+            .and(query_param("key", query))
+            .and(header("if-none-match", etag))
+            .respond_with(ResponseTemplate::new(304))
+            .expect(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/llms.txt"))
+            .and(query_param("key", query))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("ETag", etag)
+                    .set_body_string(INDEX),
+            )
+            .mount(&server)
+            .await;
+    }
+    mount_ok(&server, "/intro.md", INTRO).await;
+    let (_db, store) = store();
+    for query in ["private-one", "private-two"] {
+        let index_url = url::Url::parse(&format!("{}/llms.txt?key={query}", server.uri())).unwrap();
+        let config = config(index_url.as_str());
+        let guard = test_guard(&config);
+        let job = IngestJob::new(&config, &guard, None);
+        job.run(Arc::clone(&store), &index_url, "acme", "1.0")
+            .await
+            .unwrap();
+        let result = job
+            .with_sync()
+            .run(Arc::clone(&store), &index_url, "acme", "1.0")
+            .await
+            .unwrap();
+        assert_eq!(result.events.not_modified_responses, 1);
+    }
+}

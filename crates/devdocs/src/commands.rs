@@ -1017,6 +1017,11 @@ fn map_ingest_error(error: devdocs_ingest::IngestError) -> Error {
             code: UpstreamCode::UpstreamError,
             detail: format!("tokenizer: {message}"),
         },
+        #[cfg(feature = "embeddings")]
+        E::Embedding(message) => Error::Upstream {
+            code: UpstreamCode::UpstreamError,
+            detail: format!("embeddings: {message}"),
+        },
         E::TotalTimeout { seconds } => Error::Upstream {
             code: UpstreamCode::UpstreamError,
             detail: format!("the ingest run exceeded the {seconds}s total cap"),

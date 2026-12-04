@@ -13,7 +13,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-embeddings = ["dep:fastembed", "dep:ort"]
+embeddings = ["dep:ort"]
 
 [dependencies]
 devdocs-model.workspace = true
@@ -25,7 +25,6 @@ sha2.workspace = true
 blake3.workspace = true
 time.workspace = true
 tracing.workspace = true
-fastembed = { workspace = true, optional = true }
 ort = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -41,7 +40,3 @@ devdocs-testkit.workspace = true
 
 [lints]
 workspace = true
-# fastembed rides the opt-in `embeddings` feature (default off) ahead of its
-# call sites; feature-gated usage is invisible to the machete scan.
-[package.metadata.cargo-machete]
-ignored = ["fastembed"]

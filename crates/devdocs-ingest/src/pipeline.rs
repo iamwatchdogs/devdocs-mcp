@@ -887,10 +887,24 @@ impl<'a> IngestJob<'a> {
         } = prepared;
         let chunks_len = new_chunks.len();
         let commit_sha = record.commit_sha.clone();
-        let publish_result =
-            tokio::task::spawn_blocking(move || store.publish_generation(&record, &new_chunks))
-                .await
-                .map_err(|join| IngestError::Join(join.to_string()))?;
+        #[cfg(feature = "embeddings")]
+        let embeddings_enabled = self.config.index.embeddings;
+        let publish_result = tokio::task::spawn_blocking(move || {
+            #[cfg(feature = "embeddings")]
+            if embeddings_enabled {
+                return publish_embeddings(
+                    &store,
+                    &record,
+                    &new_chunks,
+                    crate::embeddings::embed_chunks,
+                );
+            }
+            store
+                .publish_generation(&record, &new_chunks)
+                .map_err(IngestError::from)
+        })
+        .await
+        .map_err(|join| IngestError::Join(join.to_string()))?;
         publish_result?;
 
         Ok(IngestOutcome {
@@ -968,6 +982,45 @@ struct Prepared {
     record: SourceRecord,
     new_chunks: Vec<NewChunk>,
     events: IngestEvents,
+}
+
+#[cfg(feature = "embeddings")]
+fn publish_embeddings(
+    store: &Store,
+    record: &SourceRecord,
+    chunks: &[NewChunk],
+    embed: impl FnOnce(
+        &[NewChunk],
+    ) -> Result<(Vec<devdocs_store::QuantizedVector>, String), IngestError>,
+) -> Result<(), IngestError> {
+    let now = devdocs_model::now_rfc3339();
+    store.sweep_expired(&now)?;
+    if record
+        .license_expires_at
+        .as_deref()
+        .is_some_and(|expiry| expiry <= now.as_str())
+    {
+        return Err(devdocs_store::StoreError::LicenseNotApproved {
+            status: LicenseStatus::Expired,
+        }
+        .into());
+    }
+    if record.license_status.rank() < LicenseStatus::ApprovedEmbed.rank() {
+        return Err(devdocs_store::StoreError::LicenseNotApproved {
+            status: record.license_status,
+        }
+        .into());
+    }
+    if let Some(status) = store
+        .license_states(&record.library)?
+        .into_iter()
+        .find(|status| status.rank() < LicenseStatus::ApprovedEmbed.rank())
+    {
+        return Err(devdocs_store::StoreError::LicenseNotApproved { status }.into());
+    }
+    let (vectors, model) = embed(chunks)?;
+    store.publish_generation_with_embeddings(record, chunks, &vectors, &model)?;
+    Ok(())
 }
 
 /// The running totals one fetch-and-segment phase accumulates.
@@ -1211,6 +1264,126 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn fake_embeddings_publish_and_a_failed_refresh_preserves_the_old_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap();
+        let record = SourceRecord {
+            id: devdocs_model::source::SourceId(0),
+            library: "acme".to_owned(),
+            version: "1".to_owned(),
+            kind: SourceKind::LlmsTxt,
+            origin_url: Url::parse("https://example.com").unwrap(),
+            commit_sha: None,
+            license: Some("MIT".to_owned()),
+            license_status: LicenseStatus::ApprovedEmbed,
+            license_expires_at: None,
+            fetched_at: OffsetDateTime::now_utc(),
+        };
+        let chunk = NewChunk {
+            section_path: vec![],
+            symbols: vec![],
+            symbol: None,
+            text: "old searchable passage".to_owned(),
+            token_count: 3,
+            content_hash: [1; 32],
+            ordinal: 0,
+            page_url: None,
+            quarantined: false,
+            review_flagged: false,
+            rule_names: vec![],
+            code_caution: false,
+            extractor: "test".to_owned(),
+        };
+        publish_embeddings(&store, &record, std::slice::from_ref(&chunk), |chunks| {
+            assert_eq!(chunks[0].text, "old searchable passage");
+            Ok((
+                vec![devdocs_store::QuantizedVector::from_f32(&[1.0; 384]).unwrap()],
+                "fake-model-v1".to_owned(),
+            ))
+        })
+        .unwrap();
+        let mut replacement = chunk;
+        replacement.text = "new content".to_owned();
+        let error = publish_embeddings(&store, &record, &[replacement], |_| {
+            Err(IngestError::Embedding("fake failure".to_owned()))
+        })
+        .unwrap_err();
+        assert!(matches!(error, IngestError::Embedding(_)));
+        assert_ne!(
+            store
+                .search_fts(&devdocs_store::build_match_query("searchable"), 10)
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn fake_embedder_is_not_called_without_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap();
+        let record = SourceRecord {
+            id: devdocs_model::source::SourceId(0),
+            library: "acme".to_owned(),
+            version: "1".to_owned(),
+            kind: SourceKind::Git,
+            origin_url: Url::parse("https://example.com").unwrap(),
+            commit_sha: None,
+            license: Some("MIT".to_owned()),
+            license_status: LicenseStatus::ApprovedIndex,
+            license_expires_at: None,
+            fetched_at: OffsetDateTime::now_utc(),
+        };
+        let error = publish_embeddings(&store, &record, &[], |_| panic!("embedder must not run"))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            IngestError::Store(devdocs_store::StoreError::LicenseNotApproved { .. })
+        ));
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn expired_stored_approval_blocks_embedding() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap();
+        let record = SourceRecord {
+            id: devdocs_model::source::SourceId(0),
+            library: "expired".to_owned(),
+            version: "1".to_owned(),
+            kind: SourceKind::Git,
+            origin_url: Url::parse("https://example.com").unwrap(),
+            commit_sha: None,
+            license: Some("MIT".to_owned()),
+            license_status: LicenseStatus::ApprovedEmbed,
+            license_expires_at: None,
+            fetched_at: OffsetDateTime::now_utc(),
+        };
+        let mut initial = record.clone();
+        initial.license_status = LicenseStatus::ApprovedIndex;
+        store.publish_generation(&initial, &[]).unwrap();
+        store
+            .transition_license(
+                "expired",
+                LicenseStatus::ApprovedEmbed,
+                "test",
+                None,
+                Some("2000-01-01T00:00:00Z"),
+            )
+            .unwrap();
+        let error = publish_embeddings(&store, &record, &[], |_| panic!("embedder must not run"))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            IngestError::Store(devdocs_store::StoreError::LicenseNotApproved {
+                status: LicenseStatus::Expired
+            })
+        ));
+    }
 
     /// An HTML body is detected case-insensitively after leading
     /// whitespace.

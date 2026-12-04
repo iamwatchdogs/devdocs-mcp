@@ -3,7 +3,7 @@ type: guide
 title: Project Scaffolding
 description: The exact commands, file tree, Cargo workspace, and config files that create the devdocs repository. Run the steps in order from an empty directory.
 tags: [devdocs, scaffolding, cargo, workspace]
-timestamp: 2026-12-02T18:45:00Z
+timestamp: 2026-12-05T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -152,7 +152,8 @@ walkdir = "2.5.0"
 ignore = "0.4.34"
 # token counting (optional in devdocs-ingest behind `exact-tokens`; see Optional features)
 tiktoken-rs = "0.12.1"
-# embeddings (optional in devdocs-store behind `embeddings`; see Optional features)
+# embeddings (optional behind `embeddings`; see Optional features)
+hf-hub = { version = "0.5.0", default-features = false }
 fastembed = { version = "7.8.0", default-features = false, features = ["ort-load-dynamic", "fancy-regex"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-24"] }
 # dev
@@ -220,9 +221,9 @@ The `[lints] workspace = true` line applies the workspace lint table to every cr
 
 Cargo declares features per crate, not per workspace. Ownership follows the crate that owns the data the dependency feeds:
 
-- `fastembed` and `ort` live in `crates/devdocs-store`, optional behind the `embeddings` feature. The store owns `devdocs-store::ort_runtime`, the vector tables, and the embedding blobs, so it owns both dependencies.
+- `fastembed` and `hf-hub` live in `crates/devdocs-ingest` for model loading and inference. `devdocs-store` owns `ort` and the runtime loader. All are optional behind `embeddings`.
 - `tiktoken-rs` lives in `crates/devdocs-ingest`, optional behind the `exact-tokens` feature. It also enables the `tiktoken-rs` feature of `text-splitter`. The ingest pipeline owns token counting ([07](07-ingest-pipeline.md)).
-- `crates/devdocs` declares `exact-tokens` and `embeddings` as forwarding features. `embeddings` forwards to `devdocs-store/embeddings`. `exact-tokens` stays empty until the ingest layer wires it so `just features` exercises every build shape.
+- `crates/devdocs` forwards `embeddings` to the ingest and store crates. Its `exact-tokens` feature remains empty.
 
 A feature-gated build must still compile with `--no-default-features`. CI checks both states.
 

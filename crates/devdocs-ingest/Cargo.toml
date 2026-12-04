@@ -17,6 +17,7 @@ path = "src/lib.rs"
 # tree-sitter core stays a required dependency — it is the API layer only;
 # the grammar crates carry the generated parsers.
 default = ["symbols"]
+embeddings = ["dep:fastembed", "dep:hf-hub", "dep:sha2", "devdocs-store/embeddings"]
 exact-tokens = ["dep:tiktoken-rs", "text-splitter/tiktoken-rs"]
 grammar-rust = ["dep:tree-sitter-rust"]
 grammar-go = ["dep:tree-sitter-go"]
@@ -30,6 +31,9 @@ comrak.workspace = true
 ctrlc.workspace = true
 devdocs-model.workspace = true
 devdocs-store.workspace = true
+fastembed = { workspace = true, optional = true }
+hf-hub = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 ignore.workspace = true
 regex.workspace = true
 reqwest.workspace = true

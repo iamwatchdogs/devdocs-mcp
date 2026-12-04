@@ -43,6 +43,10 @@ pub enum IngestError {
         /// The library name the caller passed.
         actual: String,
     },
+    /// The embedding model could not load or process the chunks.
+    #[cfg(feature = "embeddings")]
+    #[error("embedding: {0}")]
+    Embedding(String),
     /// The tokenizer could not load or the limits are inconsistent.
     #[error("tokenizer: {message}")]
     Tokenizer {

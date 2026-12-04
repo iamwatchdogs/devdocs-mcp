@@ -28,6 +28,7 @@ fmt-check:
 # lockfile, not whatever cargo would resolve today.
 lint:
     cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy -p devdocs-ingest -p devdocs-store --all-targets --features embeddings --locked -- -D warnings
 
 # Lint and apply machine-applicable fixes.
 lint-fix:
@@ -51,6 +52,7 @@ test-doc:
 # runs them; see docs/implementation/04 §Ignored and slow tests.
 test-slow:
     cargo test --workspace --all-targets --locked -- --ignored
+    cargo test -p devdocs-ingest --features embeddings --lib --locked real_model_produces_a_quantized_vector -- --ignored
 
 # Build API docs. Warnings are errors.
 docs:
@@ -232,7 +234,7 @@ coverage-gate:
 # Check the workspace against the MSRV toolchain.
 msrv:
     @if rustup toolchain list | grep -q '^1\.100'; then \
-        cargo +1.100.1 check --workspace --all-targets --locked; \
+        cargo +1.100.1 check --workspace --all-targets --locked && \
         cargo +1.100.1 check --locked -p devdocs --no-default-features --features embeddings --all-targets; \
     else \
         echo "MSRV toolchain 1.100.1 missing: rustup toolchain install 1.100.1"; \
@@ -246,6 +248,7 @@ features:
     cargo build --locked -p devdocs --no-default-features
     cargo build --locked -p devdocs --no-default-features --features exact-tokens
     cargo build --locked -p devdocs --no-default-features --features embeddings
+    cargo nextest run --profile ci -p devdocs-ingest -p devdocs-store --features embeddings --locked
     cargo check --locked -p devdocs-ingest --no-default-features
     cargo check --locked -p devdocs-ingest --features symbols
     cargo clippy --locked -p devdocs --no-default-features --features embeddings --all-targets -- -D warnings

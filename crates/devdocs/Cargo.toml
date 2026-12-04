@@ -20,7 +20,7 @@ default = []
 # Declared so `just features` exercises every build shape; `exact-tokens`
 # forwards once the ingest layer lands (docs/implementation/12).
 exact-tokens = []
-embeddings = ["devdocs-store/embeddings"]
+embeddings = ["devdocs-ingest/embeddings", "devdocs-store/embeddings"]
 
 [dependencies]
 devdocs-eval.workspace = true

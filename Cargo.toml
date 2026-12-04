@@ -69,6 +69,7 @@ ignore = "0.4.34"
 # token counting (optional, exact mode)
 tiktoken-rs = "0.12.1"
 # embeddings (optional, phase 3)
+hf-hub = { version = "0.5.0", default-features = false }
 fastembed = { version = "7.8.0", default-features = false, features = ["ort-load-dynamic", "fancy-regex"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-24"] }
 # dev

@@ -25,13 +25,19 @@ cargo install --path crates/devdocs --locked
 lefthook install
 ```
 
-### Optional embeddings build and release archives
+## Optional embeddings
 
-Default builds leave the `embeddings` feature off. Pass `--features embeddings` to compile `devdocs-store::ort_runtime`. That dynamic ONNX Runtime loader lands in `#106` ahead of the `#17` vector index.
+Build with `cargo build --release --locked --features embeddings` to include the embedding model runtime. After the first ingest and source approval described below, set `embeddings = true` in the `[index]` config section and ingest the source again. Embeddings are off by default. This step stores vectors for future search support; the current search does not use them.
 
-When `index.embeddings = true` in an `embeddings` build, `devdocs` reads `ORT_DYLIB_PATH` first. If unset, it checks for an ONNX Runtime `1.31.0` shared library next to `devdocs`.
+The embeddings build loads ONNX Runtime dynamically. Set `ORT_DYLIB_PATH` to an ONNX Runtime 1.31.0 library, or place the library next to the executable. The `-embeddings` release archives for `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu` include the library and its notices. Download the model with the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli) before ingest:
 
-Release builds ship 7 default archives without embeddings. Four `-embeddings` archives (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) bundle the ONNX Runtime `1.31.0` libraries, `LICENSE.onnxruntime`, and `ThirdPartyNotices.onnxruntime.txt`.
+```sh
+hf download Xenova/bge-small-en-v1.5 onnx/model.onnx tokenizer.json config.json special_tokens_map.json tokenizer_config.json --cache-dir ./.fastembed_cache
+```
+
+The application reads the cache without making model network requests. `FASTEMBED_CACHE_DIR` changes the default `./.fastembed_cache` location; `HF_HOME` takes precedence and uses its `hub` subdirectory. Download into the matching directory when either variable is set. Tests use offline fixtures; `just test-slow` also runs the ignored real-model test and requires the model and ONNX Runtime.
+
+Ingest without embeddings replaces existing chunks and removes their vectors. Enable embeddings to regenerate them.
 
 ## Try the commands
 
@@ -46,13 +52,14 @@ The license gate is deny-by-default. Register your source in the config file tha
 [sources.example]
 kind = "llms_txt"
 url = "https://example.test/llms.txt"
-status = "approved_index"
 ```
 
 ```sh
 devdocs add https://example.test/llms.txt --fixture <fixture-dir>
 devdocs list
 ```
+
+The first successful ingest registers the source at `approved_index`. To permit embeddings after you confirm the rights, run `devdocs source approve example approved_embed`.
 
 ## Documentation
 

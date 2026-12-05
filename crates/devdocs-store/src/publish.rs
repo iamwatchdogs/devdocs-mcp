@@ -69,6 +69,34 @@ pub struct Symbol {
     pub kind: String,
 }
 
+#[derive(Clone, Copy)]
+enum GenerationGuard {
+    Any,
+    Exact(Option<i64>),
+}
+
+fn check_generation(
+    tx: &rusqlite::Transaction<'_>,
+    src: &devdocs_model::SourceRecord,
+    guard: GenerationGuard,
+) -> Result<(), StoreError> {
+    if let GenerationGuard::Exact(expected) = guard {
+        let actual = if let Some(id) = crate::sync::source_id(tx, src)? {
+            Some(tx.query_row(
+                "SELECT generation FROM sources WHERE source_id = ?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )?)
+        } else {
+            None
+        };
+        if actual != expected {
+            return Err(StoreError::SyncGenerationChanged);
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// Replaces one source's chunk set atomically.
     ///
@@ -104,6 +132,42 @@ impl Store {
         src: &devdocs_model::SourceRecord,
         chunks: &[NewChunk],
     ) -> Result<(), StoreError> {
+        self.publish_generation_inner(src, chunks, None, GenerationGuard::Any)
+    }
+
+    /// Publishes content and its sync metadata in one transaction.
+    pub fn publish_generation_with_sync(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+        metadata: &crate::SyncMetadata,
+    ) -> Result<(), StoreError> {
+        self.publish_generation_inner(src, chunks, Some(metadata), GenerationGuard::Any)
+    }
+
+    /// Publishes only if the source generation has not changed since fetch began.
+    pub fn publish_generation_with_sync_checked(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+        metadata: &crate::SyncMetadata,
+        expected_generation: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.publish_generation_inner(
+            src,
+            chunks,
+            Some(metadata),
+            GenerationGuard::Exact(expected_generation),
+        )
+    }
+
+    fn publish_generation_inner(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+        metadata: Option<&crate::SyncMetadata>,
+        expected_generation: GenerationGuard,
+    ) -> Result<(), StoreError> {
         if !src.license_status.allows_index() {
             if matches!(
                 src.license_status,
@@ -136,6 +200,15 @@ impl Store {
             return Err(StoreError::LicenseNotApproved { status: terminal });
         }
 
+        if crate::license::withdraw_expired_library(&tx, &src.library)? {
+            tx.commit()?;
+            return Err(StoreError::LicenseNotApproved {
+                status: devdocs_model::LicenseStatus::Expired,
+            });
+        }
+
+        check_generation(&tx, src, expected_generation)?;
+
         // A stored `pending_review` is the operator's reopen decision: the
         // refusal writes nothing (dropping `tx` rolls back), so the stale
         // record can neither overwrite the state nor reactivate the rows.
@@ -150,7 +223,15 @@ impl Store {
         // library's current approval floor
         // (docs/implementation/07 §Atomic publish, point 2).
         let record = gated_record(&tx, src, &stored)?;
-        let result = publish_inside(&tx, &record, chunks);
+        let result = publish_inside(&tx, &record, chunks).and_then(|()| {
+            let id =
+                crate::sync::source_id(&tx, src)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            tx.execute("DELETE FROM sync_state WHERE source_id = ?1", [id])?;
+            if let Some(metadata) = metadata {
+                crate::sync::write_metadata(&tx, id, metadata)?;
+            }
+            Ok(())
+        });
         match result {
             Ok(()) => tx.commit().map_err(StoreError::Sql),
             Err(error) => {
@@ -338,7 +419,7 @@ fn stored_target_row_status(
 /// (`?9`) lands exactly when `MAX(license_expires_at)` over the library is
 /// NULL, so with any row dated the config date is inert and legal re-syncs
 /// keep working (docs/implementation/07 §Atomic publish, point 2).
-fn refuse_passed_configured_seed(
+pub(crate) fn refuse_passed_configured_seed(
     tx: &rusqlite::Transaction<'_>,
     src: &devdocs_model::SourceRecord,
 ) -> Result<(), StoreError> {
@@ -378,7 +459,7 @@ fn publish_inside(
              WHERE library = ?1 COLLATE NOCASE), ?9), 0) \
              ON CONFLICT(library, version, kind, origin_url) DO UPDATE SET \
              commit_sha = excluded.commit_sha, license = excluded.license, \
-             fetched_at = excluded.fetched_at, \
+             fetched_at = excluded.fetched_at, generation = generation + 1, \
              license_expires_at = COALESCE(license_expires_at, excluded.license_expires_at), \
              active = 0 \
              RETURNING source_id",

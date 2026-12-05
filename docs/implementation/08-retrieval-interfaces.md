@@ -3,7 +3,7 @@ type: guide
 title: Retrieval and Interfaces (L3 + L4)
 description: The hybrid retrieval pipeline, version resolution, budget enforcement, fallback ladder, the result shape, the full CLI contract, and the MCP adapter.
 tags: [devdocs, retrieval, cli, mcp, rrf, max-tokens]
-timestamp: 2026-12-01T00:00:00Z
+timestamp: 2026-12-05T08:24:08Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -128,7 +128,7 @@ The cursor cuts the fused order before served content is removed. The budget pac
 
 Sessions with history from before migration `0007` return a usage error because their earlier rendered snippets cannot be reconstructed. The error asks for a new session ID.
 
-The core selects results in a read snapshot, then checks the index revision and session history and records the selected page in one SQLite immediate transaction. A changed revision or session history causes a retry, so simultaneous CLI or MCP searches cannot serve the same content in one session. Both interfaces use the same core. Only packed results are recorded. Human CLI search displays metadata but does not record unseen snippet text; JSON search records the snippets it returns. Human search and open output include fetched time, adapter, and extractor for each result. A sessionless search reads and writes no trajectory state. `open`, `verify`, and `symbol` do not use sessions. Session history has no TTL or eviction in v1; session IDs never reach logs.
+The core selects results in a read snapshot, then checks the index revision and session history and records the selected page in one SQLite immediate transaction. A changed revision or session history causes a retry, so simultaneous CLI or MCP searches cannot serve the same content in one session. Both interfaces use the same core. Only packed results are recorded. Human CLI search displays metadata but does not record unseen snippet text; JSON search records the snippets it returns. Human search and open output include fetched time, adapter, and extractor for each result. A sessionless search reads and writes no trajectory state. A successful search attempts to record the names of returned libraries and the time for the refresh policy; it does not record query text. A recording failure is logged and does not prevent the search result from being returned, so activity may remain unrecorded. `open`, `verify`, and `symbol` do not use sessions. Session history has no TTL or eviction in v1; session IDs never reach logs.
 
 Ref derivation: `docs://<library>/v<version>/<page>@<path>[#<fragment>]` — the page part qualifies the served page and is optional. The page is the chunk's page URL path relative to the source root (the path component of the linked page URL after the authority); a chunk without a usable page URL derives the page-less form. A chunk with an empty section path (content before the first heading), and any path segment whose heading has no ASCII alphanumerics (non-ASCII or punctuation-only text slugs to empty), gets the placeholder segment `index` in its path — `docs://<library>/v<version>/index`. A symbol that slugs to empty leaves the fragment out.
 
@@ -141,7 +141,7 @@ Commands:
 | Command | Purpose |
 |---|---|
 | `devdocs add <source> [--version V] [--kind K] [--fixture DIR] [--record-to DIR]` | Ingest a source through the ladder; `--fixture` replays offline (llms.txt: recorded responses, git: a materialized fixture tree, [07](07-ingest-pipeline.md) §Live-response recording and §Git adapter), `--record-to` records them |
-| `devdocs sync [library]` | Refresh stale approved sources |
+| `devdocs sync [library]` | Refresh stale approved sources; `--fixture DIR` replays ingest fixtures offline |
 | `devdocs list [--json]` | List indexed libraries and versions |
 | `devdocs search "query" [--library L] [--version V] [--limit N] [--cursor C] [--max-tokens T] [--session SESSION_ID] [--json]` | Hybrid search; `--session` down-ranks already-served chunks within that session (§Session dedup) |
 | `devdocs symbol <library[@version]> <symbol> [--cursor C] [--json]` | Exact symbol lookup |
@@ -160,6 +160,8 @@ Commands:
 | `devdocs eval run <suite> [--db PATH] [--config PATH] [--golden-dir DIR] [--runs-dir DIR] [--devdocs-bin PATH] [--json]` | Run a golden-set suite through the eval harness; prints the gate table, or the `--json` outcome object; exit 2 on any gate FAIL or INCONCLUSIVE ([14](14-benchmark-eval.md) §Harness flow) |
 
 Global flags: `--json` (machine output on stdout), `--db <path>`, `--config <path>`, `--max-tokens <n>`, `--timeout-ms <n>`, `--verbose` (trace logs on stderr), `--quiet`.
+
+Bulk `sync` continues past license refusals. Its report includes successful results. JSON output includes a `refusals` array with each refused library; the field is omitted when empty. Human output uses text lines instead. When any source is refused and no other failure stops the run, the command prints the report on stdout, prints the first refusal's error envelope on stderr, and exits 3. A named sync retains the existing immediate refusal and prints no report. Other failures stop the command; the accumulated report, including earlier refusals, is not printed, although completed updates remain stored.
 
 `devdocs mcp` serves until the client closes stdin; the server then exits 0 with no error output, also when stdin closes before the initialize handshake. A stdin read failure before the initialize handshake exits 3 and prints the `UPSTREAM_ERROR` envelope on stderr.
 

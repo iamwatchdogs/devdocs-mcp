@@ -127,6 +127,8 @@ pub struct IngestJob<'a> {
     recorder: Option<&'a Recorder>,
     extra_git_config: Vec<String>,
     git_fixture: Option<&'a std::path::Path>,
+    sync: bool,
+    sync_context: Option<std::sync::Arc<std::sync::Mutex<SyncContext>>>,
 }
 
 impl std::fmt::Debug for IngestJob<'_> {
@@ -149,7 +151,16 @@ impl<'a> IngestJob<'a> {
             recorder: None,
             extra_git_config: Vec::new(),
             git_fixture: None,
+            sync: false,
+            sync_context: None,
         }
+    }
+
+    /// Enables refresh checks and skips an unchanged corpus.
+    #[must_use]
+    pub fn with_sync(mut self) -> Self {
+        self.sync = true;
+        self
     }
 
     /// Replays the git entry point from a committed fixture directory
@@ -203,16 +214,52 @@ impl<'a> IngestJob<'a> {
         version: &str,
     ) -> Result<IngestOutcome, IngestError> {
         let grant = self.gate(&store, index_url, library)?;
-        let prepared = tokio::time::timeout(
-            TOTAL_INGEST_CAP,
-            self.prepare(index_url, library, version, &grant),
+        let identity = source_record(
+            index_url,
+            library,
+            version,
+            SourceKind::LlmsTxt,
+            None,
+            &grant,
+        );
+        let (previous, generation) = if self.sync {
+            load_sync_state(&store, &identity).await?
+        } else {
+            (None, None)
+        };
+        let context = std::sync::Arc::new(std::sync::Mutex::new(SyncContext {
+            root: index_url.to_string(),
+            previous_etag: previous.as_ref().and_then(|m| m.root_etag.clone()),
+            ..SyncContext::default()
+        }));
+        let mut job = self.clone();
+        job.sync_context = Some(context.clone());
+        let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
+        let prepared =
+            tokio::time::timeout_at(deadline, job.prepare(index_url, library, version, &grant))
+                .await
+                .map_err(|_| IngestError::TotalTimeout {
+                    seconds: TOTAL_INGEST_CAP.as_secs(),
+                })??;
+        let context = context
+            .lock()
+            .map_err(|e| IngestError::Join(e.to_string()))?
+            .clone();
+        self.finish(
+            store,
+            prepared,
+            FinishArgs {
+                origin_url: index_url,
+                library,
+                version,
+                grant: &grant,
+                previous,
+                context,
+                generation,
+                deadline,
+            },
         )
         .await
-        .map_err(|_| IngestError::TotalTimeout {
-            seconds: TOTAL_INGEST_CAP.as_secs(),
-        })??;
-        self.publish(store, index_url, library, version, &grant, prepared)
-            .await
     }
 
     /// Runs the git pipeline: gate, plan, clone and check the pin out,
@@ -254,16 +301,36 @@ impl<'a> IngestJob<'a> {
         } else {
             version.to_owned()
         };
-        let prepared = tokio::time::timeout(
-            TOTAL_INGEST_CAP,
+        let identity = source_record(repo_url, library, &label, SourceKind::Git, None, &grant);
+        let (previous, generation) = if self.sync {
+            load_sync_state(&store, &identity).await?
+        } else {
+            (None, None)
+        };
+        let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
+        let prepared = tokio::time::timeout_at(
+            deadline,
             self.prepare_git(repo_url, library, &label, &pin.0, data_root, &grant),
         )
         .await
         .map_err(|_| IngestError::TotalTimeout {
             seconds: TOTAL_INGEST_CAP.as_secs(),
         })??;
-        self.publish(store, repo_url, library, &label, &grant, prepared)
-            .await
+        self.finish(
+            store,
+            prepared,
+            FinishArgs {
+                origin_url: repo_url,
+                library,
+                version: &label,
+                grant: &grant,
+                previous,
+                context: SyncContext::default(),
+                generation,
+                deadline,
+            },
+        )
+        .await
     }
 
     /// The license gate both entry points run: the deny-by-default fetch
@@ -351,9 +418,7 @@ impl<'a> IngestJob<'a> {
                 "git docs walk skipped files that are not valid UTF-8"
             );
         }
-        let run = self
-            .segment_corpus(fetched.docs, library, version, run, repo_url.as_str())
-            .await?;
+        let docs = fetched.docs;
 
         let record = SourceRecord {
             id: devdocs_model::SourceId(0),
@@ -367,11 +432,7 @@ impl<'a> IngestJob<'a> {
             license_expires_at: grant.expires.map(|date| date.to_string()),
             fetched_at: OffsetDateTime::now_utc(),
         };
-        Ok(Prepared {
-            record,
-            new_chunks: run.new_chunks,
-            events: run.events,
-        })
+        Ok(Prepared { record, docs, run })
     }
 
     /// Fetches and parses one llms.txt index into a scope for its
@@ -560,10 +621,6 @@ impl<'a> IngestJob<'a> {
         self.walk_scopes(root, &mut docs, &mut seen, &mut run)
             .await?;
 
-        let run = self
-            .segment_corpus(docs, library, version, run, index_url.as_str())
-            .await?;
-
         let record = SourceRecord {
             id: devdocs_model::SourceId(0),
             library: library.to_owned(),
@@ -576,11 +633,7 @@ impl<'a> IngestJob<'a> {
             license_expires_at: grant.expires.map(|date| date.to_string()),
             fetched_at: OffsetDateTime::now_utc(),
         };
-        Ok(Prepared {
-            record,
-            new_chunks: run.new_chunks,
-            events: run.events,
-        })
+        Ok(Prepared { record, docs, run })
     }
 
     /// The shared second half of both entry points
@@ -868,31 +921,96 @@ impl<'a> IngestJob<'a> {
         Ok(described)
     }
 
-    /// Publishes the prepared run outside the total-cap timeout and reports
-    /// the publish's own result. `origin_url` is the source URL either
-    /// entry point ran against — the llms.txt index or the git repository.
-    async fn publish(
+    /// Compares the complete fetched corpus before segmenting and publishes
+    /// metadata with the generation in the same transaction.
+    async fn finish(
         &self,
         store: std::sync::Arc<Store>,
-        origin_url: &Url,
-        library: &str,
-        version: &str,
-        grant: &crate::license::LicenseGrant,
         prepared: Prepared,
+        args: FinishArgs<'_>,
     ) -> Result<IngestOutcome, IngestError> {
+        let FinishArgs {
+            origin_url,
+            library,
+            version,
+            grant,
+            previous,
+            context,
+            generation,
+            deadline,
+        } = args;
         let Prepared {
             record,
-            new_chunks,
-            events,
+            docs,
+            mut run,
         } = prepared;
-        let chunks_len = new_chunks.len();
+        let settings = format!("{:?}\n{}", self.config.ingest, self.config.index.embeddings);
+        let (fingerprint, docs, sensitive_location) =
+            fingerprint_corpus(docs, settings, deadline).await?;
+        let metadata = devdocs_store::SyncMetadata {
+            checked_at: OffsetDateTime::now_utc(),
+            fingerprint,
+            root_etag: context.etag,
+            generation: previous.as_ref().map_or(0, |m| m.generation),
+        };
+        run.events.not_modified_responses = context.not_modified;
         let commit_sha = record.commit_sha.clone();
-        let publish_result =
-            tokio::task::spawn_blocking(move || store.publish_generation(&record, &new_chunks))
-                .await
-                .map_err(|join| IngestError::Join(join.to_string()))?;
-        publish_result?;
-
+        if self.sync
+            && !sensitive_location
+            && previous
+                .as_ref()
+                .is_some_and(|old| old.fingerprint == fingerprint)
+        {
+            let store_copy = store.clone();
+            let record_copy = record.clone();
+            let metadata_copy = metadata.clone();
+            let expected = previous.as_ref().map_or(fingerprint, |old| old.fingerprint);
+            let unchanged = tokio::task::spawn_blocking(move || {
+                store_copy.record_unchanged_sync(&record_copy, &metadata_copy, &expected)
+            })
+            .await
+            .map_err(|join| IngestError::Join(join.to_string()))??;
+            if unchanged {
+                run.events.unchanged_sources = 1;
+                return Ok(IngestOutcome {
+                    library: library.to_owned(),
+                    version: version.to_owned(),
+                    origin_url: origin_url.to_string(),
+                    commit_sha,
+                    license_status: grant.status,
+                    pages: 0,
+                    skipped_pages: run.events.skipped_pages,
+                    chunks: 0,
+                    events: run.events,
+                });
+            }
+            return Err(devdocs_store::StoreError::SyncGenerationChanged.into());
+        }
+        let run = tokio::time::timeout_at(
+            deadline,
+            self.segment_corpus(docs, library, version, run, origin_url.as_str()),
+        )
+        .await
+        .map_err(|_| IngestError::TotalTimeout {
+            seconds: TOTAL_INGEST_CAP.as_secs(),
+        })??;
+        let chunks_len = run.new_chunks.len();
+        let events = run.events;
+        let sync = self.sync;
+        tokio::task::spawn_blocking(move || {
+            if sync {
+                store.publish_generation_with_sync_checked(
+                    &record,
+                    &run.new_chunks,
+                    &metadata,
+                    generation,
+                )
+            } else {
+                store.publish_generation_with_sync(&record, &run.new_chunks, &metadata)
+            }
+        })
+        .await
+        .map_err(|join| IngestError::Join(join.to_string()))??;
         Ok(IngestOutcome {
             library: library.to_owned(),
             version: version.to_owned(),
@@ -914,22 +1032,75 @@ impl<'a> IngestJob<'a> {
     /// relations.
     async fn fetch(&self, url: &Url) -> Result<(String, Url, Vec<String>), IngestError> {
         self.guard.check(url)?;
+        let etag = self.sync_context.as_ref().and_then(|context| {
+            context.lock().ok().and_then(|state| {
+                (state.root == url.as_str())
+                    .then(|| state.previous_etag.clone())
+                    .flatten()
+            })
+        });
         if let Some(fixture) = self.fixture {
             let recorded = fixture.serve(url).ok_or_else(|| {
                 IngestError::Guard(crate::guard::GuardError::FixtureMiss(url.to_string()))
             })?;
             let body = self.replay_body(url, recorded)?;
+            if let Some(context) = &self.sync_context {
+                let mut state = context
+                    .lock()
+                    .map_err(|e| IngestError::Join(e.to_string()))?;
+                if state.root == url.as_str() {
+                    state.etag = recorded.headers.get("etag").cloned();
+                    if etag.is_some() && etag == state.etag {
+                        state.not_modified += 1;
+                    }
+                }
+            }
             let link_headers = recorded.headers.get("link").cloned().into_iter().collect();
             return Ok((body, url.clone(), link_headers));
         }
-        let (bytes, final_url, link_headers, status) =
-            self.guard.get_with_link_headers(url).await?;
+        let response = self.guard.get_conditional(url, etag.as_deref()).await?;
+        let response = if response.status == reqwest::StatusCode::NOT_MODIFIED {
+            if let Some(context) = &self.sync_context {
+                let mut state = context
+                    .lock()
+                    .map_err(|e| IngestError::Join(e.to_string()))?;
+                state.not_modified += 1;
+            }
+            // An index validator says nothing about its linked documents.
+            // Fetch the index body again to discover those documents.
+            self.guard.get_conditional(url, None).await?
+        } else {
+            response
+        };
+        if let Some(context) = &self.sync_context {
+            let mut state = context
+                .lock()
+                .map_err(|e| IngestError::Join(e.to_string()))?;
+            if state.root == url.as_str() {
+                state.etag = (response.url == *url)
+                    .then(|| response.etag.clone())
+                    .flatten();
+            }
+        }
+        let devdocs_ingest_response = response;
+        let etag = devdocs_ingest_response.etag;
+        let bytes = devdocs_ingest_response.body;
+        let final_url = devdocs_ingest_response.url;
+        let link_headers = devdocs_ingest_response.link_headers;
+        let status = devdocs_ingest_response.status;
         let body = String::from_utf8(bytes.to_vec()).map_err(|_| IngestError::LlmsTxtInvalid {
             url: url.to_string(),
             reason: String::from("the response is not valid UTF-8"),
         })?;
         if let Some(recorder) = self.recorder {
-            recorder.record(url, &final_url, status.as_u16(), &link_headers, &body);
+            recorder.record_with_etag(
+                url,
+                &final_url,
+                status.as_u16(),
+                &link_headers,
+                &body,
+                etag.as_deref(),
+            );
         }
         Ok((body, final_url, link_headers))
     }
@@ -963,11 +1134,128 @@ impl<'a> IngestJob<'a> {
     }
 }
 
+struct FinishArgs<'a> {
+    origin_url: &'a Url,
+    library: &'a str,
+    version: &'a str,
+    grant: &'a crate::license::LicenseGrant,
+    previous: Option<devdocs_store::SyncMetadata>,
+    context: SyncContext,
+    generation: Option<i64>,
+    deadline: tokio::time::Instant,
+}
+
+fn hash_corpus(docs: &[PageDocument], settings: &str) -> ([u8; 32], bool) {
+    let mut input = format!(
+        "corpus-fingerprint-v2\n{}\n{}\n",
+        env!("CARGO_PKG_VERSION"),
+        settings
+    );
+    let mut sensitive_location = false;
+    for doc in docs {
+        sensitive_location |=
+            devdocs_model::redaction::redact(&crate::text::strip_ansi(&doc.path)) != doc.path;
+        sensitive_location |= doc.page_url.as_ref().is_some_and(|url| {
+            devdocs_model::redaction::redact(&crate::text::strip_ansi(url)) != *url
+        });
+        // Escape locations so hash normalization cannot change their identity.
+        for (field, location) in [(&doc.path, true), (&doc.body, false)] {
+            use std::fmt::Write as _;
+            let clean = devdocs_model::redaction::redact(&crate::text::strip_ansi(field));
+            let clean = if location {
+                clean.escape_debug().to_string()
+            } else {
+                devdocs_store::canonical_body(&clean).into_owned()
+            };
+            let _ = write!(input, "{}:{}", clean.len(), clean);
+        }
+        if let Some(url) = &doc.page_url {
+            use std::fmt::Write as _;
+            let clean = devdocs_model::redaction::redact(&crate::text::strip_ansi(url));
+            let clean = clean.escape_debug().to_string();
+            let _ = write!(input, "{}:{}", clean.len(), clean);
+        } else {
+            input.push_str("none");
+        }
+    }
+    (devdocs_store::content_hash(&input), sensitive_location)
+}
+
+async fn fingerprint_corpus(
+    docs: Vec<PageDocument>,
+    settings: String,
+    deadline: tokio::time::Instant,
+) -> Result<([u8; 32], Vec<PageDocument>, bool), IngestError> {
+    tokio::time::timeout_at(
+        deadline,
+        tokio::task::spawn_blocking(move || {
+            let (hash, sensitive_location) = hash_corpus(&docs, &settings);
+            (hash, docs, sensitive_location)
+        }),
+    )
+    .await
+    .map_err(|_| IngestError::TotalTimeout {
+        seconds: TOTAL_INGEST_CAP.as_secs(),
+    })?
+    .map_err(|join| IngestError::Join(join.to_string()))
+}
+
 /// Everything the fetch-and-segment phase produced, ready to publish.
 struct Prepared {
     record: SourceRecord,
-    new_chunks: Vec<NewChunk>,
-    events: IngestEvents,
+    docs: Vec<PageDocument>,
+    run: RunState,
+}
+
+#[derive(Clone, Default)]
+struct SyncContext {
+    root: String,
+    previous_etag: Option<String>,
+    etag: Option<String>,
+    not_modified: usize,
+}
+
+async fn load_sync_state(
+    store: &std::sync::Arc<Store>,
+    identity: &SourceRecord,
+) -> Result<(Option<devdocs_store::SyncMetadata>, Option<i64>), IngestError> {
+    let store = store.clone();
+    let identity = identity.clone();
+    tokio::task::spawn_blocking(move || {
+        let metadata = store.sync_metadata(&identity)?;
+        let generation = store.source_generation(&identity)?;
+        if metadata
+            .as_ref()
+            .is_some_and(|m| Some(m.generation) != generation)
+        {
+            return Err(devdocs_store::StoreError::SyncGenerationChanged.into());
+        }
+        Ok((metadata, generation))
+    })
+    .await
+    .map_err(|join| IngestError::Join(join.to_string()))?
+}
+
+fn source_record(
+    url: &Url,
+    library: &str,
+    version: &str,
+    kind: SourceKind,
+    commit_sha: Option<String>,
+    grant: &crate::license::LicenseGrant,
+) -> SourceRecord {
+    SourceRecord {
+        id: devdocs_model::SourceId(0),
+        library: library.to_owned(),
+        version: version.to_owned(),
+        kind,
+        origin_url: url.clone(),
+        commit_sha,
+        license: grant.license.clone(),
+        license_status: grant.status,
+        license_expires_at: grant.expires.map(|date| date.to_string()),
+        fetched_at: OffsetDateTime::now_utc(),
+    }
 }
 
 /// The running totals one fetch-and-segment phase accumulates.
@@ -1211,6 +1499,131 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[tokio::test]
+    async fn corpus_fingerprint_preserves_document_boundaries_after_line_ending_normalization() {
+        let document = |path: &str, body: String| PageDocument {
+            path: path.to_owned(),
+            body,
+            page_url: None,
+        };
+        let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
+        let (original, _, _) = fingerprint_corpus(
+            vec![
+                document("a.md", "\r\n".repeat(15)),
+                document("b.md", "new".to_owned()),
+            ],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let (changed, _, _) = fingerprint_corpus(
+            vec![document(
+                "a.md",
+                format!("{}none4:b.md3:new", "\n".repeat(15)),
+            )],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let (normalized, _, _) = fingerprint_corpus(
+            vec![
+                document("a.md", "\n".repeat(15)),
+                document("b.md", "new".to_owned()),
+            ],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert_ne!(original, changed);
+        assert_eq!(original, normalized);
+    }
+
+    #[tokio::test]
+    async fn corpus_fingerprint_distinguishes_line_endings_in_locations() {
+        let document = |path: &str, url: &str| PageDocument {
+            path: path.to_owned(),
+            body: "content".to_owned(),
+            page_url: Some(url.to_owned()),
+        };
+        let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
+        let (original, _, _) = fingerprint_corpus(
+            vec![document("a\r\nb.md", "https://example.test/a\r\nb")],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let (different_path, _, _) = fingerprint_corpus(
+            vec![document("a\nb.md", "https://example.test/a\r\nb")],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let (different_url, _, _) = fingerprint_corpus(
+            vec![document("a\r\nb.md", "https://example.test/a\nb")],
+            String::new(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        assert_ne!(original, different_path);
+        assert_ne!(original, different_url);
+    }
+
+    #[tokio::test]
+    async fn corpus_fingerprint_excludes_secrets_and_terminal_sequences() {
+        let document = |body: &str| PageDocument {
+            path: "guide.md".to_owned(),
+            body: body.to_owned(),
+            page_url: None,
+        };
+        let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
+        let first_token = format!(
+            "\u{1b}[31m{}{}\u{1b}[0m",
+            "ghp_", "0123456789abcdefghijklmnopqrstuvwxyz"
+        );
+        let (first, _, _) =
+            fingerprint_corpus(vec![document(&first_token)], String::new(), deadline)
+                .await
+                .unwrap();
+        let second_token = format!("{}{}", "ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+        let (second, _, _) =
+            fingerprint_corpus(vec![document(&second_token)], String::new(), deadline)
+                .await
+                .unwrap();
+        assert_eq!(first, second);
+    }
+
+    #[tokio::test]
+    async fn sensitive_locations_disable_fingerprint_skips() {
+        let document = PageDocument {
+            path: "guide.md".to_owned(),
+            body: "content".to_owned(),
+            page_url: Some(format!(
+                "https://example.test/{}{}",
+                "ghp_", "0123456789abcdefghijklmnopqrstuvwxyz"
+            )),
+        };
+        let deadline = tokio::time::Instant::now() + TOTAL_INGEST_CAP;
+        let (_, _, sensitive) = fingerprint_corpus(vec![document], String::new(), deadline)
+            .await
+            .unwrap();
+        assert!(sensitive);
+        let document = PageDocument {
+            path: "guide\u{1b}[31m.md".to_owned(),
+            body: "content".to_owned(),
+            page_url: None,
+        };
+        let (_, _, sensitive) = fingerprint_corpus(vec![document], String::new(), deadline)
+            .await
+            .unwrap();
+        assert!(sensitive);
+    }
 
     /// An HTML body is detected case-insensitively after leading
     /// whitespace.

@@ -14,6 +14,10 @@ use serde::Serialize;
 /// What one ingest run skipped, dropped, or detoured.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct IngestEvents {
+    /// Sources whose fetched corpus was unchanged.
+    pub unchanged_sources: usize,
+    /// HTTP 304 responses and simulated matches of fixture `ETags`.
+    pub not_modified_responses: usize,
     /// Pages ingested.
     pub pages: usize,
     /// Links skipped before or during the media split (non-page URLs, HTML
@@ -78,6 +82,11 @@ impl IngestEvents {
             self.skipped_pages,
         );
         let counters = [
+            ("unchanged sources", self.unchanged_sources),
+            (
+                "HTTP 304 responses or simulated fixture ETag matches",
+                self.not_modified_responses,
+            ),
             (
                 "blocks skipped for carrying no content",
                 self.skipped_blocks,

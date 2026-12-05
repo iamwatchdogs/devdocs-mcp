@@ -278,6 +278,74 @@ pub fn run_add(
     fixture_dir: Option<&std::path::Path>,
     record_to: Option<&std::path::Path>,
 ) -> Result<serde_json::Value, Error> {
+    run_add_inner(config, source, version, kind, fixture_dir, record_to, false)
+        .map_err(AddFailure::into_error)
+}
+
+#[derive(Debug)]
+enum AddFailure {
+    License(Error),
+    Other(Error),
+}
+
+impl AddFailure {
+    fn from_gate(error: Error) -> Self {
+        if matches!(
+            error,
+            Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                ..
+            }
+        ) {
+            Self::License(error)
+        } else {
+            Self::Other(error)
+        }
+    }
+
+    fn from_ingest(error: devdocs_ingest::IngestError, sync: bool) -> Self {
+        match error {
+            devdocs_ingest::IngestError::License(error) => Self::from_gate(error),
+            devdocs_ingest::IngestError::Store(StoreError::LicenseNotApproved { status })
+                if sync =>
+            {
+                Self::License(Error::Upstream {
+                    code: UpstreamCode::FetchBlocked,
+                    detail: format!("source license status {status} prevents refresh"),
+                })
+            }
+            devdocs_ingest::IngestError::Store(
+                error @ StoreError::ConfiguredExpiryPassed { .. },
+            ) if sync => Self::License(Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                detail: error.to_string(),
+            }),
+            other => Self::Other(map_ingest_error(other)),
+        }
+    }
+
+    fn into_error(self) -> Error {
+        match self {
+            Self::License(error) | Self::Other(error) => error,
+        }
+    }
+}
+
+impl From<Error> for AddFailure {
+    fn from(error: Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+fn run_add_inner(
+    config: &Config,
+    source: &str,
+    version: Option<&str>,
+    kind: Option<&str>,
+    fixture_dir: Option<&std::path::Path>,
+    record_to: Option<&std::path::Path>,
+    sync: bool,
+) -> Result<serde_json::Value, AddFailure> {
     // The replay set and the recorder are opposites — one reads recorded
     // responses, the other writes them — so carrying both is a broken
     // invocation, refused before anything else runs.
@@ -285,7 +353,8 @@ pub fn run_add(
         return Err(Error::Usage(
             "--fixture replays recorded responses and --record-to records them; pass one, not both"
                 .to_owned(),
-        ));
+        )
+        .into());
     }
     let index_url = Url::parse(source).map_err(|e| Error::Usage(format!("bad source URL: {e}")))?;
 
@@ -295,7 +364,7 @@ pub fn run_add(
     //    writes no database. The registered path then sweeps the store and
     //    reads its authoritative state.
     let Some(name) = registry_name(config, &index_url)? else {
-        return Err(pending_review_refusal(&index_url));
+        return Err(AddFailure::from_gate(pending_review_refusal(&index_url)));
     };
 
     // 2. The effective kind. `--kind` wins, then the config entry.
@@ -314,7 +383,7 @@ pub fn run_add(
     if !matches!(effective_kind, "llms_txt" | "git") {
         return Err(Error::Usage(format!(
             "source kind {effective_kind} is not supported yet; this slice ingests llms_txt and git sources only"
-        )));
+        )).into());
     }
 
     if effective_kind == "git" {
@@ -325,23 +394,33 @@ pub fn run_add(
         if record_to.is_some() {
             return Err(Error::Usage(
                 "--record-to records HTTP responses and does not apply to git sources".to_owned(),
-            ));
+            )
+            .into());
         }
         // The pin must be explicit: there is no "latest" tag to resolve.
         let Some(pin) = version else {
             return Err(Error::Usage(
                 "git sources require --version (a tag or a commit SHA)".to_owned(),
-            ));
+            )
+            .into());
         };
         let store = wiring::open_store(config, false)?;
         let grant = match gate_fetch(&store, config, &index_url) {
             Ok(grant) => grant,
             Err(error) => {
                 withdraw_on_terminal_refusal(&store, config, &index_url)?;
-                return Err(error);
+                return Err(AddFailure::from_gate(error));
             }
         };
-        return run_add_git(config, &store, &index_url, &grant.name, pin, fixture_dir);
+        return run_add_git(
+            config,
+            &store,
+            &index_url,
+            &grant.name,
+            pin,
+            fixture_dir,
+            sync,
+        );
     }
 
     let store = wiring::open_store(config, false)?;
@@ -349,7 +428,7 @@ pub fn run_add(
         Ok(grant) => grant,
         Err(error) => {
             withdraw_on_terminal_refusal(&store, config, &index_url)?;
-            return Err(error);
+            return Err(AddFailure::from_gate(error));
         }
     };
 
@@ -375,6 +454,7 @@ pub fn run_add(
     let recorder = record_to.map(|_| devdocs_ingest::Recorder::new());
     let version = version.unwrap_or("latest");
     let job = IngestJob::new(config, &guard, fixture.as_ref());
+    let job = if sync { job.with_sync() } else { job };
     let job = match &recorder {
         Some(recorder) => job.with_recorder(recorder),
         None => job,
@@ -383,12 +463,21 @@ pub fn run_add(
     // A run that hit the total cap can leave its in-flight segmentation
     // blocking task running; do not wait for it when the runtime drops.
     runtime.shutdown_background();
-    let outcome = result.map_err(map_ingest_error)?;
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let failure = AddFailure::from_ingest(error, sync);
+            if matches!(failure, AddFailure::License(_)) {
+                withdraw_on_terminal_refusal(&store, config, &index_url)?;
+            }
+            return Err(failure);
+        }
+    };
     if let (Some(recorder), Some(dir)) = (&recorder, record_to) {
         recorder.write(dir).map_err(map_ingest_error)?;
         tracing::info!(dir = %dir.display(), "recorded the ingest responses");
     }
-    add_report(&outcome)
+    add_report(&outcome).map_err(AddFailure::from)
 }
 
 /// Runs the git branch of `devdocs add`: the pin is the `--version` value
@@ -411,7 +500,8 @@ fn run_add_git(
     library: &str,
     pin: &str,
     fixture_dir: Option<&std::path::Path>,
-) -> Result<serde_json::Value, Error> {
+    sync: bool,
+) -> Result<serde_json::Value, AddFailure> {
     let guard = devdocs_ingest::FetchGuard::from_fetch_config(&config.fetch);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -427,6 +517,9 @@ fn run_add_git(
     // creates with mode 0700 when missing.
     let data_root = devdocs_model::config::data_root()?;
     let mut job = IngestJob::new(config, &guard, None);
+    if sync {
+        job = job.with_sync();
+    }
     if let Some(fixture_dir) = fixture_dir {
         job = job.with_git_fixture(fixture_dir);
     }
@@ -450,8 +543,17 @@ fn run_add_git(
         devdocs_ingest::git::request_shutdown();
     }
     runtime.shutdown_timeout(std::time::Duration::from_secs(5));
-    let outcome = result.map_err(map_ingest_error)?;
-    add_report(&outcome)
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let failure = AddFailure::from_ingest(error, sync);
+            if matches!(failure, AddFailure::License(_)) {
+                withdraw_on_terminal_refusal(store, config, repo_url)?;
+            }
+            return Err(failure);
+        }
+    };
+    add_report(&outcome).map_err(AddFailure::from)
 }
 
 /// The `add --json` report both adapters return; the event report also
@@ -484,6 +586,234 @@ fn add_report(outcome: &devdocs_ingest::IngestOutcome) -> Result<serde_json::Val
         "commit_sha": outcome.commit_sha,
         "events": events,
     }))
+}
+
+/// One source version considered by a sync run.
+#[derive(Debug, serde::Serialize)]
+pub struct SyncEntry {
+    /// The registered library name.
+    pub library: String,
+    /// The indexed version.
+    pub version: String,
+    /// Whether the source was refreshed or is still current.
+    pub status: &'static str,
+    /// The ingest report for a refreshed source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ingest: Option<serde_json::Value>,
+}
+
+/// The results of an explicit sync run.
+#[derive(Debug, serde::Serialize)]
+pub struct SyncReport {
+    /// Source versions considered, in registry order.
+    pub results: Vec<SyncEntry>,
+    /// License refusals encountered during a bulk sync.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<SyncRefusal>,
+}
+
+/// A source that could not be refreshed because its license gate refused it.
+#[derive(Debug, serde::Serialize)]
+pub struct SyncRefusal {
+    /// The registered library name.
+    pub library: String,
+    /// The error returned by the license gate.
+    #[serde(skip)]
+    pub error: Error,
+}
+
+const CORE_REFRESH_DAYS: u32 = 2;
+const ACTIVE_REFRESH_DAYS: u32 = 7;
+const OTHER_REFRESH_DAYS: u32 = 30;
+const QUERY_ACTIVITY_DAYS: u32 = 30;
+
+/// Refreshes the registered sources that have reached their refresh interval.
+///
+/// # Errors
+/// Returns a usage error for an unknown library or a missing git pin, and
+/// propagates license, store, and ingest failures.
+pub fn run_sync(
+    config: &Config,
+    library: Option<&str>,
+    fixture: Option<&std::path::Path>,
+) -> Result<SyncReport, Error> {
+    if let Some(name) = library
+        && !config
+            .sources
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case(name))
+    {
+        return Err(Error::Usage(format!("unknown source `{name}`")));
+    }
+    let store = wiring::open_store(config, false)?;
+    let corpus = store
+        .list_corpus()
+        .map_err(|e| wiring::map_store_error(&e))?;
+    let project = devdocs_retrieve::resolver::ProjectContext::detect(&project_dir()?);
+    let inputs = SyncInputs {
+        config,
+        store: &store,
+        corpus: &corpus,
+        project: &project,
+        fixture,
+    };
+    collect_sync_sources(config, library, |name, source, results| {
+        sync_source(&inputs, name, source, results)
+    })
+}
+
+fn collect_sync_sources(
+    config: &Config,
+    library: Option<&str>,
+    mut sync: impl FnMut(&str, &SourceConfig, &mut Vec<SyncEntry>) -> Result<(), AddFailure>,
+) -> Result<SyncReport, Error> {
+    let mut report = SyncReport {
+        results: Vec::new(),
+        refusals: Vec::new(),
+    };
+    for (name, source) in &config.sources {
+        if library.is_some_and(|selected| !name.eq_ignore_ascii_case(selected)) {
+            continue;
+        }
+        match sync(name, source, &mut report.results) {
+            Ok(()) => {}
+            Err(AddFailure::License(error)) if library.is_none() => {
+                report.refusals.push(SyncRefusal {
+                    library: name.clone(),
+                    error,
+                });
+            }
+            Err(failure) => return Err(failure.into_error()),
+        }
+    }
+    Ok(report)
+}
+
+struct SyncInputs<'a> {
+    config: &'a Config,
+    store: &'a Arc<Store>,
+    corpus: &'a [devdocs_model::CorpusEntry],
+    project: &'a devdocs_retrieve::resolver::ProjectContext,
+    fixture: Option<&'a std::path::Path>,
+}
+
+fn sync_source(
+    inputs: &SyncInputs<'_>,
+    name: &str,
+    source: &SourceConfig,
+    results: &mut Vec<SyncEntry>,
+) -> Result<(), AddFailure> {
+    let url = source
+        .parsed_url(&format!("sources.{name}"))?
+        .ok_or_else(|| Error::Usage(format!("source `{name}` has no URL")))?;
+    if let Err(error) = gate_fetch(inputs.store, inputs.config, &url) {
+        withdraw_on_terminal_refusal(inputs.store, inputs.config, &url)?;
+        return Err(AddFailure::from_gate(error));
+    }
+    let interval = refresh_interval(source, name, inputs.project, inputs.store)?;
+    let versions: Vec<_> = inputs
+        .corpus
+        .iter()
+        .filter(|entry| {
+            entry.library.eq_ignore_ascii_case(name)
+                && source.kind.as_deref().is_none_or(|kind| entry.kind == kind)
+                && entry.origin_url == url.as_str()
+        })
+        .collect();
+    if versions.is_empty() {
+        results.push(sync_new_source(inputs, name, source, &url)?);
+    } else {
+        for entry in versions {
+            results.push(sync_indexed_source(inputs, name, entry, &url, interval)?);
+        }
+    }
+    Ok(())
+}
+
+fn sync_new_source(
+    inputs: &SyncInputs<'_>,
+    name: &str,
+    source: &SourceConfig,
+    url: &Url,
+) -> Result<SyncEntry, AddFailure> {
+    let kind = source.kind.as_deref().unwrap_or("llms_txt");
+    if kind == "git" {
+        return Err(Error::Usage(format!(
+            "source `{name}` has no indexed git pin; use devdocs add with --version first"
+        ))
+        .into());
+    }
+    let ingest = run_add_inner(
+        inputs.config,
+        url.as_str(),
+        None,
+        Some(kind),
+        inputs.fixture,
+        None,
+        true,
+    )?;
+    Ok(SyncEntry {
+        library: name.to_owned(),
+        version: "latest".to_owned(),
+        status: "refreshed",
+        ingest: Some(ingest),
+    })
+}
+
+fn sync_indexed_source(
+    inputs: &SyncInputs<'_>,
+    name: &str,
+    entry: &devdocs_model::CorpusEntry,
+    url: &Url,
+    interval: u32,
+) -> Result<SyncEntry, AddFailure> {
+    let due = inputs
+        .store
+        .is_sync_due(entry, interval)
+        .map_err(|e| wiring::map_store_error(&e))?;
+    let ingest = if due {
+        Some(run_add_inner(
+            inputs.config,
+            url.as_str(),
+            Some(&entry.version),
+            Some(&entry.kind),
+            inputs.fixture,
+            None,
+            true,
+        )?)
+    } else {
+        None
+    };
+    Ok(SyncEntry {
+        library: name.to_owned(),
+        version: entry.version.clone(),
+        status: if due { "refreshed" } else { "current" },
+        ingest,
+    })
+}
+
+fn refresh_interval(
+    source: &SourceConfig,
+    name: &str,
+    project: &devdocs_retrieve::resolver::ProjectContext,
+    store: &Store,
+) -> Result<u32, Error> {
+    if let Some(days) = source.refresh_days {
+        Ok(days)
+    } else if project
+        .deps
+        .iter()
+        .any(|dep| dep.library.eq_ignore_ascii_case(name))
+    {
+        Ok(CORE_REFRESH_DAYS)
+    } else if store
+        .is_library_recently_queried(name, QUERY_ACTIVITY_DAYS)
+        .map_err(|e| wiring::map_store_error(&e))?
+    {
+        Ok(ACTIVE_REFRESH_DAYS)
+    } else {
+        Ok(OTHER_REFRESH_DAYS)
+    }
 }
 
 /// Runs `devdocs list`.
@@ -1119,6 +1449,112 @@ mod tests {
             },
             sources,
         }
+    }
+
+    #[test]
+    fn sync_preserves_license_refusals_but_not_fetch_guard_refusals() {
+        use super::AddFailure;
+        use devdocs_ingest::guard::GuardError;
+        use devdocs_model::source::LicenseStatus;
+        use devdocs_store::StoreError;
+
+        let gate_error = Error::Upstream {
+            code: UpstreamCode::FetchBlocked,
+            detail: "license refused at gate".to_owned(),
+        };
+        let failure = AddFailure::from_ingest(IngestError::License(gate_error), true);
+        assert!(
+            matches!(failure, AddFailure::License(Error::Upstream { detail, .. }) if detail == "license refused at gate")
+        );
+
+        let failure = AddFailure::from_ingest(
+            IngestError::License(Error::Usage("invalid source config".to_owned())),
+            true,
+        );
+        assert!(
+            matches!(failure, AddFailure::Other(Error::Usage(detail)) if detail == "invalid source config")
+        );
+
+        let failure = AddFailure::from_ingest(
+            IngestError::Store(StoreError::LicenseNotApproved {
+                status: LicenseStatus::Denied,
+            }),
+            true,
+        );
+        assert!(matches!(
+            failure,
+            AddFailure::License(Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                ..
+            })
+        ));
+
+        let failure = AddFailure::from_ingest(
+            IngestError::Store(StoreError::ConfiguredExpiryPassed {
+                date: "2000-01-01".to_owned(),
+            }),
+            true,
+        );
+        assert!(
+            matches!(failure, AddFailure::License(Error::Upstream { code: UpstreamCode::FetchBlocked, detail }) if detail.contains("2000-01-01"))
+        );
+
+        let failure = AddFailure::from_ingest(
+            IngestError::Guard(GuardError::InvalidScheme {
+                url: "http://example.test".to_owned(),
+                scheme: "http".to_owned(),
+            }),
+            true,
+        );
+        assert!(matches!(
+            failure,
+            AddFailure::Other(Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn bulk_sync_retains_successes_when_a_late_license_check_fails() {
+        use super::{AddFailure, SyncEntry, collect_sync_sources};
+        let mut config = config_with_acme();
+        config
+            .sources
+            .insert("zeta".to_owned(), config.sources["acme"].clone());
+        let report = collect_sync_sources(&config, None, |name, _, results| {
+            if name == "acme" {
+                return Err(AddFailure::from_ingest(
+                    IngestError::Store(devdocs_store::StoreError::LicenseNotApproved {
+                        status: devdocs_model::source::LicenseStatus::Denied,
+                    }),
+                    true,
+                ));
+            }
+            results.push(SyncEntry {
+                library: name.to_owned(),
+                version: "latest".to_owned(),
+                status: "refreshed",
+                ingest: None,
+            });
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(report.refusals[0].library, "acme");
+        assert_eq!(report.results[0].library, "zeta");
+
+        let error = collect_sync_sources(&config, Some("acme"), |_, _, _| {
+            Err(AddFailure::from_ingest(
+                IngestError::Store(devdocs_store::StoreError::ConfiguredExpiryPassed {
+                    date: "2000-01-01".to_owned(),
+                }),
+                true,
+            ))
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::Upstream { code: UpstreamCode::FetchBlocked, detail } if detail.contains("2000-01-01"))
+        );
     }
 
     /// A failed withdrawal surfaces `UPSTREAM_ERROR`, not `FETCH_BLOCKED`:

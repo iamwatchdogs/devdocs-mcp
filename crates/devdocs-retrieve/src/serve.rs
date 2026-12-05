@@ -121,6 +121,16 @@ pub fn search_with_context(
     plan: &Plan,
 ) -> Result<ResultEnvelope, RetrieveError> {
     let packed = search_packed(store, query, ctx, plan)?;
+    let libraries: std::collections::HashSet<_> = packed
+        .items
+        .iter()
+        .map(|(hit, _)| hit.library.as_str())
+        .collect();
+    for library in libraries {
+        if let Err(error) = store.record_library_query(library) {
+            tracing::warn!(library, %error, "could not record library activity");
+        }
+    }
     let results: Vec<ResultItem> = packed
         .items
         .iter()

@@ -117,10 +117,31 @@ impl Recorder {
         link_headers: &[String],
         body: &str,
     ) {
+        self.record_with_etag(requested, final_url, status, link_headers, body, None);
+    }
+
+    /// Records a response and its optional HTTP entity tag.
+    pub fn record_with_etag(
+        &self,
+        requested: &Url,
+        final_url: &Url,
+        status: u16,
+        link_headers: &[String],
+        body: &str,
+        etag: Option<&str>,
+    ) {
         let mut responses = self.entries();
-        Self::upsert(&mut responses, requested, status, link_headers, body);
+        let requested_etag = if requested == final_url { etag } else { None };
+        Self::upsert(
+            &mut responses,
+            requested,
+            status,
+            link_headers,
+            body,
+            requested_etag,
+        );
         if final_url != requested {
-            Self::upsert(&mut responses, final_url, status, link_headers, body);
+            Self::upsert(&mut responses, final_url, status, link_headers, body, etag);
         }
     }
 
@@ -172,8 +193,12 @@ impl Recorder {
         status: u16,
         link_headers: &[String],
         body: &str,
+        etag: Option<&str>,
     ) {
         let mut headers = std::collections::BTreeMap::new();
+        if let Some(etag) = etag {
+            headers.insert("etag".to_owned(), etag.to_owned());
+        }
         if !link_headers.is_empty() {
             // HTTP joins same-name headers into one comma-separated list;
             // the replay's relations parser splits the value the same way.
@@ -212,6 +237,52 @@ mod tests {
 
     /// The manifest loads as a fixture set and serves by the requested
     /// URL; a Link header round-trips under its lower-cased name.
+    #[test]
+    fn recording_preserves_entity_tags() {
+        let recorder = Recorder::new();
+        let url = url::Url::parse("https://docs.example.test/index").unwrap();
+        recorder.record_with_etag(&url, &url, 200, &[], "index", Some("W/\"v1\""));
+        let dir = tempfile::tempdir().unwrap();
+        recorder.write(dir.path()).unwrap();
+        let fixture = FixtureSet::load(dir.path()).unwrap();
+        assert_eq!(
+            fixture
+                .serve(&url)
+                .unwrap()
+                .headers
+                .get("etag")
+                .map(String::as_str),
+            Some("W/\"v1\"")
+        );
+    }
+
+    #[test]
+    fn redirect_recording_keeps_entity_tag_on_final_url_only() {
+        let recorder = Recorder::new();
+        let requested = Url::parse("https://docs.example.test/index").unwrap();
+        let final_url = Url::parse("https://cdn.example.test/index").unwrap();
+        recorder.record_with_etag(&requested, &final_url, 200, &[], "index", Some("\"v1\""));
+        let dir = tempfile::tempdir().unwrap();
+        recorder.write(dir.path()).unwrap();
+        let fixture = FixtureSet::load(dir.path()).unwrap();
+        assert!(
+            !fixture
+                .serve(&requested)
+                .unwrap()
+                .headers
+                .contains_key("etag")
+        );
+        assert_eq!(
+            fixture
+                .serve(&final_url)
+                .unwrap()
+                .headers
+                .get("etag")
+                .map(String::as_str),
+            Some("\"v1\"")
+        );
+    }
+
     #[test]
     fn written_manifest_replays_through_the_fixture_set() {
         let dir = tempfile::tempdir().unwrap();

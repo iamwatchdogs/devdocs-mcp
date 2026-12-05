@@ -130,6 +130,30 @@ fn run(
     search(store, &query, dir, plan).unwrap()
 }
 
+#[test]
+fn activity_write_failure_does_not_discard_a_claimed_session_page() {
+    let (dir, store, _) = routing_store(1);
+    let conn = Connection::open(dir.path().join("docs.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER reject_library_activity BEFORE INSERT ON library_activity \
+         BEGIN SELECT RAISE(FAIL, 'activity denied'); END;",
+    )
+    .unwrap();
+
+    let plan = session_plan(8, Some("activity-failure"), None);
+    let first = run(&store, dir.path(), "routing", &plan);
+    assert_eq!(first.results.len(), 1);
+    let second = run(&store, dir.path(), "routing", &plan);
+    assert_eq!(second.results.len(), 0);
+    assert!(!store.is_library_recently_queried("acme", 30).unwrap());
+
+    conn.execute_batch("DROP TRIGGER reject_library_activity;")
+        .unwrap();
+    let fresh = session_plan(8, Some("activity-recovered"), None);
+    assert_eq!(run(&store, dir.path(), "routing", &fresh).results.len(), 1);
+    assert!(store.is_library_recently_queried("acme", 30).unwrap());
+}
+
 /// The session down-rank: the second same-session query of a truncated
 /// corpus serves the unserved chunks — the same fused candidates, the
 /// already-served ones partitioned behind them — so the two pages

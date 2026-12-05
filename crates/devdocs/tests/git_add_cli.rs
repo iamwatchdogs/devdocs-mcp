@@ -192,6 +192,28 @@ fn sync_report(env: &Env, args: &[&str]) -> Value {
     serde_json::from_str(stdout.trim()).expect("JSON report")
 }
 
+fn assert_bulk_sync_with_refused_source(
+    env: &Env,
+    config: &Path,
+    kindless: &str,
+    args: &[&str],
+    tag_sha: &str,
+) {
+    std::fs::write(
+        config,
+        format!(
+            "{kindless}refresh_days = 0\n[sources.aaa]\nurl = \"https://blocked.test/llms.txt\"\nlicense = \"MIT\"\nexpires = \"2000-01-01\"\n"
+        ),
+    )
+    .expect("config written");
+    let (code, stdout, stderr) = output(env.cmd(), args);
+    assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    assert_eq!(report["refusals"][0]["library"], "aaa");
+    assert_eq!(report["results"][0]["version"], "v1.0.0");
+    assert_eq!(report["results"][0]["ingest"]["commit_sha"], tag_sha);
+}
+
 #[test]
 fn sync_uses_stored_kinds_when_config_omits_kind() {
     let env = Env::new();
@@ -227,6 +249,8 @@ fn sync_uses_stored_kinds_when_config_omits_kind() {
     let report = sync_report(&env, &args);
     assert_eq!(report["results"][0]["version"], "v1.0.0");
     assert_eq!(report["results"][0]["ingest"]["commit_sha"], repo.tag_sha);
+
+    assert_bulk_sync_with_refused_source(&env, &config, &kindless, &args, &repo.tag_sha);
 
     let conn = rusqlite::Connection::open(&db).expect("database");
     conn.execute("INSERT INTO sources(library, version, kind, origin_url, license_status, fetched_at, active) SELECT library, 'http', 'llms_txt', origin_url, license_status, fetched_at, 1 FROM sources WHERE kind = 'git'", []).expect("second kind");

@@ -3,7 +3,7 @@ type: guide
 title: Retrieval and Interfaces (L3 + L4)
 description: The hybrid retrieval pipeline, version resolution, budget enforcement, fallback ladder, the result shape, the full CLI contract, and the MCP adapter.
 tags: [devdocs, retrieval, cli, mcp, rrf, max-tokens]
-timestamp: 2026-12-01T10:46:18Z
+timestamp: 2026-12-02T14:10:41Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -160,6 +160,8 @@ Commands:
 | `devdocs eval run <suite> [--db PATH] [--config PATH] [--golden-dir DIR] [--runs-dir DIR] [--devdocs-bin PATH] [--json]` | Run a golden-set suite through the eval harness; prints the gate table, or the `--json` outcome object; exit 2 on any gate FAIL or INCONCLUSIVE ([14](14-benchmark-eval.md) §Harness flow) |
 
 Global flags: `--json` (machine output on stdout), `--db <path>`, `--config <path>`, `--max-tokens <n>`, `--timeout-ms <n>`, `--verbose` (trace logs on stderr), `--quiet`.
+
+Bulk `sync` continues past license refusals. Its report includes successful results and a `refusals` array with each refused library. When any source is refused, the command prints the report on stdout, prints the first refusal's error envelope on stderr, and exits 3. A named sync retains the existing immediate refusal and prints no report. Other failures still stop the command.
 
 `devdocs mcp` serves until the client closes stdin; the server then exits 0 with no error output, also when stdin closes before the initialize handshake. A stdin read failure before the initialize handshake exits 3 and prints the `UPSTREAM_ERROR` envelope on stderr.
 

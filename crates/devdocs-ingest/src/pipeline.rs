@@ -229,17 +229,7 @@ impl<'a> IngestJob<'a> {
         };
         let context = std::sync::Arc::new(std::sync::Mutex::new(SyncContext {
             root: index_url.to_string(),
-            previous_etag: self
-                .sync
-                .then(|| {
-                    previous.as_ref().and_then(|m| {
-                        m.etags
-                            .iter()
-                            .find(|(url, _)| url == index_url.as_str())
-                            .map(|(_, value)| value.clone())
-                    })
-                })
-                .flatten(),
+            previous_etag: previous.as_ref().and_then(|m| m.root_etag.clone()),
             ..SyncContext::default()
         }));
         let mut job = self.clone();
@@ -960,11 +950,7 @@ impl<'a> IngestJob<'a> {
         let metadata = devdocs_store::SyncMetadata {
             checked_at: OffsetDateTime::now_utc(),
             fingerprint,
-            etags: context
-                .etag
-                .into_iter()
-                .map(|tag| (context.root.clone(), tag))
-                .collect(),
+            root_etag: context.etag,
             generation: previous.as_ref().map_or(0, |m| m.generation),
         };
         run.events.not_modified_responses = context.not_modified;

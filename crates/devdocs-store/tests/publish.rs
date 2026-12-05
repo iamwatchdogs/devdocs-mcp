@@ -1440,6 +1440,32 @@ fn sync_metadata_follows_the_generation_and_unchanged_checks() {
 }
 
 #[test]
+fn sync_metadata_respects_an_existing_search_snapshot() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let mut metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [1; 32],
+        root_etag: Some("old".to_owned()),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let (snapshot, _) = rig.store.search_snapshot("session").unwrap();
+    let before = snapshot.sync_metadata(&src).unwrap().unwrap();
+    metadata.fingerprint = [2; 32];
+    metadata.root_etag = Some("new".to_owned());
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "updated")], &metadata)
+        .unwrap();
+    assert_eq!(snapshot.sync_metadata(&src).unwrap(), Some(before));
+    let current = rig.store.sync_metadata(&src).unwrap().unwrap();
+    assert_eq!(current.fingerprint, [2; 32]);
+    assert_eq!(current.root_etag.as_deref(), Some("new"));
+}
+
+#[test]
 fn terminal_license_withdrawal_takes_precedence_over_a_stale_generation() {
     let rig = rig();
     let src = source(LicenseStatus::ApprovedIndex);

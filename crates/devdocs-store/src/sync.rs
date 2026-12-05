@@ -90,11 +90,12 @@ impl Store {
 
     /// Reads metadata for an active generation, if it has been captured.
     pub fn sync_metadata(&self, src: &SourceRecord) -> Result<Option<SyncMetadata>, StoreError> {
-        let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
-        let Some(id) = source_id(&conn, src)? else {
+        let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        let tx = conn.savepoint()?;
+        let Some(id) = source_id(&tx, src)? else {
             return Ok(None);
         };
-        let row: Option<(String, Vec<u8>, i64)> = conn.query_row(
+        let row: Option<(String, Vec<u8>, i64)> = tx.query_row(
             "SELECT s.checked_at, s.fingerprint, src.generation FROM sync_state s JOIN sources src ON src.source_id = s.source_id WHERE s.source_id = ?1 AND src.active = 1", [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).optional()?;
@@ -104,7 +105,7 @@ impl Store {
         let fingerprint: [u8; 32] = fingerprint
             .try_into()
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let root_etag = conn
+        let root_etag = tx
             .query_row(
                 "SELECT etag FROM sync_etags WHERE source_id = ?1 AND url = 'root'",
                 [id],
@@ -194,5 +195,97 @@ impl Store {
     pub fn is_sync_due(&self, source: &CorpusEntry, days: u32) -> Result<bool, StoreError> {
         let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
         Ok(conn.query_row("SELECT CASE WHEN ?5 = 0 OR src.active = 0 THEN 1 ELSE COALESCE(julianday('now') - julianday(COALESCE(sync.checked_at, src.fetched_at)) >= ?5, 1) END FROM sources src LEFT JOIN sync_state sync ON sync.source_id = src.source_id WHERE src.library = ?1 COLLATE NOCASE AND src.version = ?2 AND src.kind = ?3 AND src.origin_url = ?4", params![source.library, source.version, source.kind, source.origin_url, days], |r| r.get(0)).optional()?.unwrap_or(true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    use devdocs_model::{LicenseStatus, SourceId, SourceKind, SourceRecord};
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use time::OffsetDateTime;
+    use url::Url;
+
+    use crate::Store;
+
+    #[test]
+    fn metadata_read_keeps_one_snapshot_across_an_intervening_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docs.db");
+        let store = Store::open(&path).unwrap();
+        store.migrate().unwrap();
+        let source = SourceRecord {
+            id: SourceId(0),
+            library: "acme".to_owned(),
+            version: "1".to_owned(),
+            kind: SourceKind::LlmsTxt,
+            origin_url: Url::parse("https://example.test/llms.txt").unwrap(),
+            commit_sha: None,
+            license: None,
+            license_status: LicenseStatus::ApprovedIndex,
+            license_expires_at: None,
+            fetched_at: OffsetDateTime::now_utc(),
+        };
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute_batch("INSERT INTO sources(source_id,library,version,kind,origin_url,license_status,fetched_at,active) VALUES (1,'acme','1','llms_txt','https://example.test/llms.txt','approved_index','2026-01-01T00:00:00Z',1);").unwrap();
+            conn.execute("INSERT INTO sync_state(source_id,checked_at,fingerprint) VALUES (1,'2026-01-01T00:00:00Z',?1)", [&[1_u8; 32][..]]).unwrap();
+            conn.execute(
+                "INSERT INTO sync_etags(source_id,url,etag) VALUES (1,'root','old')",
+                [],
+            )
+            .unwrap();
+        }
+        let (start_tx, start_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            start_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let mut conn = rusqlite::Connection::open(path).unwrap();
+            let tx = conn.transaction().unwrap();
+            tx.execute(
+                "UPDATE sync_state SET fingerprint = ?1 WHERE source_id = 1",
+                [&[2_u8; 32][..]],
+            )
+            .unwrap();
+            tx.execute("UPDATE sync_etags SET etag = 'new' WHERE source_id = 1", [])
+                .unwrap();
+            tx.commit().unwrap();
+            done_tx.send(()).unwrap();
+        });
+        let interleaved = Arc::new(AtomicBool::new(false));
+        let observed_interleave = interleaved.clone();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Stmt(_, sql) = event
+                        && sql.starts_with("SELECT etag FROM sync_etags")
+                        && start_tx.send(()).is_ok()
+                        && done_rx.recv_timeout(Duration::from_secs(10)).is_ok()
+                    {
+                        observed_interleave.store(true, Ordering::SeqCst);
+                    }
+                }),
+            )
+            .unwrap();
+        let observed = store.sync_metadata(&source).unwrap().unwrap();
+        writer.join().unwrap();
+        assert!(
+            interleaved.load(Ordering::SeqCst),
+            "writer did not finish between reads"
+        );
+        assert_eq!(observed.fingerprint, [1; 32]);
+        assert_eq!(observed.root_etag.as_deref(), Some("old"));
     }
 }

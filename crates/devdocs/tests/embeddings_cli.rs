@@ -10,6 +10,23 @@ mod common;
 use common::{Env, output};
 use serde_json::Value;
 
+fn isolated_cmd(env: &Env) -> assert_cmd::Command {
+    let original = env.std_cmd(&[]);
+    let source = std::path::Path::new(env!("CARGO_BIN_EXE_devdocs"));
+    let copy = env.root.join(source.file_name().expect("binary file name"));
+    std::fs::copy(source, &copy).expect("copy binary");
+    let mut cmd = std::process::Command::new(copy);
+    cmd.current_dir(&env.root);
+    for (key, value) in original.get_envs() {
+        if let Some(value) = value {
+            cmd.env(key, value);
+        } else {
+            cmd.env_remove(key);
+        }
+    }
+    assert_cmd::Command::from_std(cmd)
+}
+
 fn parse_error_code(stderr: &str) -> String {
     let envelope: Value = serde_json::from_str(stderr.trim()).expect("stderr is JSON");
     envelope["error"]
@@ -22,7 +39,7 @@ fn parse_error_code(stderr: &str) -> String {
 fn search_with_embeddings_enabled_and_missing_ort_exits_three() {
     let mut env = Env::new();
     env.set("DEVDOCS_INDEX_EMBEDDINGS", "true");
-    let mut cmd = env.cmd();
+    let mut cmd = isolated_cmd(&env);
     cmd.env_remove("ORT_DYLIB_PATH");
 
     let (code, stdout, stderr) = output(cmd, &["search", "test", "--json"]);
@@ -51,7 +68,7 @@ fn search_with_embeddings_enabled_and_empty_ort_override_exits_three() {
     env.set("DEVDOCS_INDEX_EMBEDDINGS", "true");
     env.set("ORT_DYLIB_PATH", "");
 
-    let (code, stdout, stderr) = output(env.cmd(), &["search", "test", "--json"]);
+    let (code, stdout, stderr) = output(isolated_cmd(&env), &["search", "test", "--json"]);
     assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
     assert!(stdout.trim().is_empty(), "stdout: {stdout}");
     assert_eq!(parse_error_code(&stderr), "UPSTREAM_ERROR");
@@ -73,7 +90,7 @@ fn add_with_embeddings_enabled_and_missing_ort_fails_before_network() {
     .expect("write config");
     let db = env.root.join("docs.db");
     env.set("DEVDOCS_INDEX_EMBEDDINGS", "true");
-    let mut cmd = env.cmd();
+    let mut cmd = isolated_cmd(&env);
     cmd.env_remove("ORT_DYLIB_PATH");
 
     let (code, stdout, stderr) = output(

@@ -216,12 +216,7 @@ mod tests {
 
     use crate::Store;
 
-    #[test]
-    fn metadata_read_keeps_one_snapshot_across_an_intervening_publish() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("docs.db");
-        let store = Store::open(&path).unwrap();
-        store.migrate().unwrap();
+    fn seed_snapshot(store: &Store) -> SourceRecord {
         let source = SourceRecord {
             id: SourceId(0),
             library: "acme".to_owned(),
@@ -244,9 +239,15 @@ mod tests {
             )
             .unwrap();
         }
-        let (start_tx, start_rx) = mpsc::channel();
-        let (done_tx, done_rx) = mpsc::channel();
-        let writer = std::thread::spawn(move || {
+        source
+    }
+
+    fn spawn_snapshot_writer(
+        path: std::path::PathBuf,
+        start_rx: mpsc::Receiver<()>,
+        done_tx: mpsc::Sender<()>,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
             start_rx.recv_timeout(Duration::from_secs(10)).unwrap();
             let mut conn = rusqlite::Connection::open(path).unwrap();
             let tx = conn.transaction().unwrap();
@@ -259,7 +260,19 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
             done_tx.send(()).unwrap();
-        });
+        })
+    }
+
+    #[test]
+    fn metadata_read_keeps_one_snapshot_across_an_intervening_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docs.db");
+        let store = Store::open(&path).unwrap();
+        store.migrate().unwrap();
+        let source = seed_snapshot(&store);
+        let (start_tx, start_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let writer = spawn_snapshot_writer(path, start_rx, done_tx);
         let interleaved = Arc::new(AtomicBool::new(false));
         let observed_interleave = interleaved.clone();
         store

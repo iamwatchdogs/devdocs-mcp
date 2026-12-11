@@ -3,7 +3,7 @@ type: guide
 title: Roadmap and Milestones
 description: The phased roadmap for devdocs with concrete milestones, scope, acceptance criteria, and effort. Each phase gate matches the research validation gates.
 tags: [devdocs, roadmap, milestones, gates]
-timestamp: 2026-12-07T00:00:00Z
+timestamp: 2026-12-11T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -52,7 +52,7 @@ Status note (2026-11-13): M10 is implemented. The golden set holds 48 questions 
 
 Status note (2026-11-30): the Phase 1 baseline is 0.000, so the −49% relative change is undefined. A fresh 0.000 result leaves the Retrieval-failures gate INCONCLUSIVE ([14](14-benchmark-eval.md) §Gate table).
 
-Status note (2026-12-02): issue `#106` shipped the ONNX Runtime dynamic-loader foundation ahead of M12a (`#17`). The workspace now pins `rust-version = "1.100.1"`, `fastembed` `7.8.0`, and `ort` `=2.0.0-rc.15`. `devdocs-store::ort_runtime` requires `ORT_DYLIB_PATH` to name an absolute ONNX Runtime `1.31.0` library path, and returns `StoreError::EmbeddingsRuntime` (`UPSTREAM_ERROR`, exit `3`) on failure. `devdocs/Cargo.toml` forwards `embeddings` to `devdocs-store/embeddings`, and `release.yml` adds 4 `-embeddings` archives alongside the 7 default archives. Vector schema (`0009_chunks_vec.sql`), ingest embeddings, and hybrid score calculation stay open for `#17` and `#20`.
+Status note (2026-12-02): issue `#106` shipped the ONNX Runtime dynamic-loader foundation ahead of M12a (`#17`). The workspace now pins `rust-version = "1.100.1"`, `fastembed` `7.8.0`, and `ort` `=2.0.0-rc.15`. `devdocs-store::ort_runtime` requires `ORT_DYLIB_PATH` to name an absolute ONNX Runtime `1.31.0` library path, and returns `StoreError::EmbeddingsRuntime` (`UPSTREAM_ERROR`, exit `3`) on failure. `devdocs/Cargo.toml` forwards `embeddings` to `devdocs-store/embeddings`, and `release.yml` adds 4 `-embeddings` archives alongside the 7 default archives. Issue `#17` adds the vector schema (`0009_chunks_vec.sql`) and ingest embeddings. Query-side vector search and hybrid scoring remain for `#20`.
 
 ## Definition of done
 

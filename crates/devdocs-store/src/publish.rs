@@ -127,6 +127,26 @@ impl Store {
         self.publish_generation_inner(src, chunks, Some((vectors, model)))
     }
 
+    /// Reads license states before embedding. If a state is terminal, it
+    /// atomically deactivates every source for the library before returning.
+    /// Nonterminal states do not change the store.
+    ///
+    /// # Errors
+    /// Returns a store error if the state cannot be read or withdrawn.
+    #[cfg(feature = "embeddings")]
+    pub fn embedding_license_states(
+        &self,
+        library: &str,
+    ) -> Result<Vec<devdocs_model::LicenseStatus>, StoreError> {
+        let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored = crate::license::read_license_states(&tx, library)?;
+        if deactivate_terminal(&tx, library, &stored)?.is_some() {
+            tx.commit().map_err(StoreError::Sql)?;
+        }
+        Ok(stored)
+    }
+
     fn publish_generation_inner(
         &self,
         src: &devdocs_model::SourceRecord,
@@ -160,12 +180,7 @@ impl Store {
         // fetch gate read it. The withdrawal lands inside this committed
         // transaction, so the refusal cannot roll it back.
         let stored = crate::license::read_license_states(&tx, &src.library)?;
-        if let Some(terminal) = stored.iter().copied().find(|state| state.is_terminal()) {
-            tx.execute(
-                "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
-                params![src.library],
-            )
-            .map_err(StoreError::Sql)?;
+        if let Some(terminal) = deactivate_terminal(&tx, &src.library, &stored)? {
             tx.commit().map_err(StoreError::Sql)?;
             return Err(StoreError::LicenseNotApproved { status: terminal });
         }
@@ -277,6 +292,21 @@ impl Store {
         tx.commit().map_err(StoreError::Sql)?;
         Ok(())
     }
+}
+
+fn deactivate_terminal(
+    tx: &rusqlite::Transaction<'_>,
+    library: &str,
+    stored: &[devdocs_model::LicenseStatus],
+) -> Result<Option<devdocs_model::LicenseStatus>, StoreError> {
+    let terminal = stored.iter().copied().find(|state| state.is_terminal());
+    if terminal.is_some() {
+        tx.execute(
+            "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
+            params![library],
+        )?;
+    }
+    Ok(terminal)
 }
 
 /// Loads the rows a withdrawal matches: `(source_id, library,

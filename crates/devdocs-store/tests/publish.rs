@@ -1621,3 +1621,42 @@ fn publish_without_embeddings_replaces_existing_vectors() {
         .unwrap();
     assert_eq!(vectors, 0);
 }
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn embedding_license_check_withdraws_all_versions_only_for_terminal_states() {
+    let rig = rig();
+    let first = source(LicenseStatus::ApprovedIndex);
+    let mut second = first.clone();
+    second.version = "15.0.0".to_owned();
+    for record in [&first, &second] {
+        rig.store.publish_generation(record, &[]).unwrap();
+    }
+
+    let before = gate_snapshot(&rig.conn);
+    assert_eq!(
+        rig.store.embedding_license_states("NEXT.JS").unwrap(),
+        vec![LicenseStatus::ApprovedIndex]
+    );
+    assert_eq!(gate_snapshot(&rig.conn), before);
+    assert_eq!(rig.store.library_versions("next.js").unwrap().len(), 2);
+
+    rig.store
+        .transition_license("next.js", LicenseStatus::Denied, "op", Some("robots"), None)
+        .unwrap();
+    assert_eq!(rig.store.library_versions("next.js").unwrap().len(), 2);
+    let audit_before = audit_count(&rig.conn);
+    assert_eq!(
+        rig.store.embedding_license_states("NEXT.JS").unwrap(),
+        vec![LicenseStatus::Denied]
+    );
+    assert_eq!(
+        rig.store.library_versions("next.js").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(audit_count(&rig.conn), audit_before);
+    assert_eq!(
+        rig.store.license_states("next.js").unwrap(),
+        vec![LicenseStatus::Denied]
+    );
+}

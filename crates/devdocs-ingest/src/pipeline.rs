@@ -995,6 +995,10 @@ fn publish_embeddings(
 ) -> Result<(), IngestError> {
     let now = devdocs_model::now_rfc3339();
     store.sweep_expired(&now)?;
+    let stored = store.embedding_license_states(&record.library)?;
+    if let Some(status) = stored.iter().copied().find(|status| status.is_terminal()) {
+        return Err(devdocs_store::StoreError::LicenseNotApproved { status }.into());
+    }
     if record
         .license_expires_at
         .as_deref()
@@ -1015,8 +1019,7 @@ fn publish_embeddings(
         }
         .into());
     }
-    if let Some(status) = store
-        .license_states(&record.library)?
+    if let Some(status) = stored
         .into_iter()
         .find(|status| status.rank() < LicenseStatus::ApprovedEmbed.rank())
     {
@@ -1348,6 +1351,23 @@ mod tests {
             error,
             IngestError::Store(devdocs_store::StoreError::LicenseNotApproved { .. })
         ));
+
+        store.publish_generation(&record, &[]).unwrap();
+        let mut stale = record;
+        stale.license_status = LicenseStatus::ApprovedEmbed;
+        let error = publish_embeddings(&store, &stale, &[], |_| panic!("embedder must not run"))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            IngestError::Store(devdocs_store::StoreError::LicenseNotApproved {
+                status: LicenseStatus::ApprovedIndex
+            })
+        ));
+        assert_eq!(store.library_versions("acme").unwrap(), vec!["1"]);
+        assert_eq!(
+            store.license_states("acme").unwrap(),
+            vec![LicenseStatus::ApprovedIndex]
+        );
     }
 
     #[cfg(feature = "embeddings")]
@@ -1387,6 +1407,46 @@ mod tests {
                 status: LicenseStatus::Expired
             })
         ));
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn terminal_license_during_preparation_withdraws_without_embedding() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap();
+        let record = SourceRecord {
+            id: devdocs_model::source::SourceId(0),
+            library: "acme".to_owned(),
+            version: "1".to_owned(),
+            kind: SourceKind::Git,
+            origin_url: Url::parse("https://example.com").unwrap(),
+            commit_sha: None,
+            license: Some("MIT".to_owned()),
+            license_status: LicenseStatus::ApprovedEmbed,
+            license_expires_at: None,
+            fetched_at: OffsetDateTime::now_utc(),
+        };
+        store.publish_generation(&record, &[]).unwrap();
+        store
+            .transition_license("acme", LicenseStatus::Denied, "op", Some("robots"), None)
+            .unwrap();
+        assert_eq!(store.library_versions("acme").unwrap(), vec!["1"]);
+        let error = publish_embeddings(&store, &record, &[], |_| panic!("embedder must not run"))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            IngestError::Store(devdocs_store::StoreError::LicenseNotApproved {
+                status: LicenseStatus::Denied
+            })
+        ));
+        assert_eq!(
+            store.library_versions("acme").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            store.license_states("acme").unwrap(),
+            vec![LicenseStatus::Denied]
+        );
     }
 
     #[cfg(feature = "embeddings")]

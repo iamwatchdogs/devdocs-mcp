@@ -85,7 +85,10 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-rust
         with:
-          tools: cargo-nextest,just
+          tools: ${{ runner.os == 'Windows' && 'cargo-nextest' || 'cargo-nextest,just' }}
+      - name: Install just on Windows
+        if: runner.os == 'Windows'
+        run: cargo install just --version 1.59.0 --locked
       - run: just test
 
   test-doc:

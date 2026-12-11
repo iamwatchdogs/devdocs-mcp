@@ -1003,6 +1003,10 @@ fn publish_embeddings(
         .license_expires_at
         .as_deref()
         .is_some_and(|expiry| expiry <= now.as_str())
+        && !store.list_sources()?.iter().any(|source| {
+            source.library.eq_ignore_ascii_case(&record.library)
+                && source.license_expires_at.is_some()
+        })
     {
         return Err(devdocs_store::StoreError::LicenseNotApproved {
             status: LicenseStatus::Expired,
@@ -1443,6 +1447,43 @@ mod tests {
             store.license_states("acme").unwrap(),
             vec![LicenseStatus::Denied]
         );
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn stored_expiry_takes_precedence_over_stale_config_for_embedding() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap();
+        let mut record = SourceRecord {
+            id: devdocs_model::source::SourceId(0),
+            library: "acme".to_owned(),
+            version: "1".to_owned(),
+            kind: SourceKind::Git,
+            origin_url: Url::parse("https://example.com").unwrap(),
+            commit_sha: None,
+            license: Some("MIT".to_owned()),
+            license_status: LicenseStatus::ApprovedEmbed,
+            license_expires_at: Some("2000-01-01".to_owned()),
+            fetched_at: OffsetDateTime::now_utc(),
+        };
+        let error = publish_embeddings(&store, &record, &[], |_| {
+            panic!("expired seed must not embed")
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            IngestError::Store(devdocs_store::StoreError::LicenseNotApproved {
+                status: LicenseStatus::Expired
+            })
+        ));
+
+        record.license_expires_at = Some("2999-01-01".to_owned());
+        store.publish_generation(&record, &[]).unwrap();
+        record.license_expires_at = Some("2000-01-01".to_owned());
+        publish_embeddings(&store, &record, &[], |_| {
+            Ok((vec![], "fake-model-v1".to_owned()))
+        })
+        .unwrap();
     }
 
     /// An HTML body is detected case-insensitively after leading

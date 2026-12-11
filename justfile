@@ -52,6 +52,9 @@ test-doc:
 # runs them; see docs/implementation/04 §Ignored and slow tests.
 test-slow:
     cargo test --workspace --all-targets --locked -- --ignored
+    @if [ "${HF_HOME+x}" != x ] && [ "${FASTEMBED_CACHE_DIR+x}" != x ]; then \
+        export FASTEMBED_CACHE_DIR="{{justfile_directory()}}/.fastembed_cache"; \
+    fi; \
     cargo test -p devdocs-ingest --features embeddings --lib --locked real_model_produces_a_quantized_vector -- --ignored
 
 # Build API docs. Warnings are errors.

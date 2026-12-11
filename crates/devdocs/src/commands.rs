@@ -351,7 +351,6 @@ pub fn run_add(
                 "git sources require --version (a tag or a commit SHA)".to_owned(),
             ));
         };
-        ensure_embeddings_runtime(config)?;
         let store = wiring::open_store(config, false)?;
         let grant = match gate_fetch(&store, config, &index_url) {
             Ok(grant) => grant,
@@ -360,10 +359,10 @@ pub fn run_add(
                 return Err(error);
             }
         };
+        ensure_embeddings_runtime(config)?;
         return run_add_git(config, &store, &index_url, &grant.name, pin, fixture_dir);
     }
 
-    ensure_embeddings_runtime(config)?;
     let store = wiring::open_store(config, false)?;
     let grant = match gate_fetch(&store, config, &index_url) {
         Ok(grant) => grant,
@@ -372,6 +371,7 @@ pub fn run_add(
             return Err(error);
         }
     };
+    ensure_embeddings_runtime(config)?;
 
     // 3. The fixture set, when replaying.
     let fixture = fixture_dir

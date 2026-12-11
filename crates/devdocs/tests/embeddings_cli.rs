@@ -88,7 +88,7 @@ fn add_with_embeddings_enabled_and_missing_ort_fails_before_network() {
         ),
     )
     .expect("write config");
-    let db = env.root.join("docs.db");
+    let db = env.root.join("data/docs.db");
     env.set("DEVDOCS_INDEX_EMBEDDINGS", "true");
     let mut cmd = isolated_cmd(&env);
     cmd.env_remove("ORT_DYLIB_PATH");
@@ -108,10 +108,58 @@ fn add_with_embeddings_enabled_and_missing_ort_fails_before_network() {
     assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
     assert!(stdout.trim().is_empty(), "stdout: {stdout}");
     assert_eq!(parse_error_code(&stderr), "UPSTREAM_ERROR");
-    assert!(
-        !db.exists(),
-        "failed runtime check must not create the database"
-    );
+    assert!(stderr.contains("ONNX Runtime"), "stderr: {stderr}");
+}
+
+#[test]
+fn add_with_missing_runtime_withdraws_denied_sources_before_refusing() {
+    for kind in ["llms_txt", "git"] {
+        let (mut env, config) = common::indexed_env_at_index();
+        let config_path = config.to_str().expect("config path");
+        let (code, _, stderr) = output(
+            env.cmd(),
+            &[
+                "source",
+                "deny",
+                "acme",
+                "--note",
+                "test",
+                "--operator",
+                "test",
+                "--config",
+                config_path,
+            ],
+        );
+        assert_eq!(code, 0, "stderr: {stderr}");
+        env.set("DEVDOCS_INDEX_EMBEDDINGS", "true");
+        let mut cmd = isolated_cmd(&env);
+        cmd.env_remove("ORT_DYLIB_PATH");
+        let (code, _, stderr) = output(
+            cmd,
+            &[
+                "add",
+                "https://docs.acme.test/llms.txt",
+                "--kind",
+                kind,
+                "--version",
+                "1",
+                "--json",
+                "--config",
+                config_path,
+            ],
+        );
+        assert_eq!(code, 3, "stderr: {stderr}");
+        assert_eq!(parse_error_code(&stderr), "FETCH_BLOCKED");
+        let conn = rusqlite::Connection::open(env.root.join("data/docs.db")).expect("database");
+        let active: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sources WHERE library = 'acme' AND active = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(active, 0, "kind: {kind}");
+    }
 }
 
 #[test]

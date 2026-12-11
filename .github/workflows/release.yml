@@ -309,13 +309,17 @@ jobs:
             exit 1
           fi
 
-          # 1. With the bundled ONNX Runtime library next to devdocs and
-          # ORT_DYLIB_PATH unset, runtime init succeeds and search misses with
-          # exit code 2 (PKG_NOT_INDEXED).
+          # 1. Set the explicit absolute path to the bundled runtime.
+          # Search then misses with exit code 2 (PKG_NOT_INDEXED).
+          case "${RUNNER_OS}" in
+            Windows) ort_path="$(cygpath -w "${with_ort_dir}/${out}/onnxruntime.dll")" ;;
+            macOS) ort_path="${with_ort_dir}/${out}/libonnxruntime.1.31.0.dylib" ;;
+            Linux) ort_path="${with_ort_dir}/${out}/libonnxruntime.so.1.31.0" ;;
+          esac
           rc_with=0
           (
             cd "${with_ort_dir}"
-            unset ORT_DYLIB_PATH
+            ORT_DYLIB_PATH="${ort_path}" \
             DEVDOCS_INDEX_EMBEDDINGS=true \
             DEVDOCS_HOME="${with_ort_dir}/data" \
             XDG_CONFIG_HOME="${with_ort_dir}/xdg" \
@@ -328,10 +332,10 @@ jobs:
             exit 1
           fi
 
-          # 2. With only the devdocs binary copied to an empty directory (no
-          # sibling ORT library), runtime init fails with exit code 3
-          # (UPSTREAM_ERROR).
+          # 2. Without an explicit runtime path, initialization fails with
+          # exit code 3 (UPSTREAM_ERROR), even if a sibling library exists.
           cp "${unpacked_bin}" "${without_ort_dir}/${bin_name}"
+          cp "${with_ort_dir}/${out}/"*onnxruntime* "${without_ort_dir}/"
           rc_without=0
           (
             cd "${without_ort_dir}"

@@ -3,7 +3,7 @@ type: guide
 title: CI/CD and Release
 description: The GitHub Actions workflows (CI, release, publish, audits, and the security workflows: CodeQL, Scorecard, dependency review, zizmor), the release build matrix, the crates.io publish path with trusted publishing and its `crates` environment policy, and the versioning policy. Action versions digest-pinned 2026-10-30.
 tags: [devdocs, ci, github-actions, release, crates-io, security]
-timestamp: 2026-12-02T18:45:00Z
+timestamp: 2026-12-07T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -140,7 +140,7 @@ jobs:
         on native runners (aarch64-apple-darwin, x86_64-pc-windows-msvc,
         x86_64-unknown-linux-gnu), unpack the -embeddings archive and verify
         DEVDOCS_INDEX_EMBEDDINGS=true exits 2 (PKG_NOT_INDEXED) with the
-        sibling ORT library and exits 3 (UPSTREAM_ERROR) without it.
+        explicit bundled ORT path and exits 3 (UPSTREAM_ERROR) when unset.
       - actions/attest-build-provenance on dist/* — SLSA build provenance
         stored in the repo's attestation store
       - upload-artifact as dist-<target> or dist-<target>-embeddings
@@ -168,7 +168,7 @@ Notes:
 - musl builds are fully static: bundled SQLite compiles from source, rustls needs no OpenSSL. If musl DNS becomes a problem, switch the resolver to hickory in a follow-up.
 - macOS binaries ship unsigned. Gatekeeper requires a right-click open on first run. Notarization is a deliberate skip ([01](01-tech-stack-decision.md)).
 - Consumers verify a binary's origin with `gh attestation verify <artifact> -R <owner>/<repo>`; the `.sha256` files alone are self-generated and prove nothing independently.
-- The 7 default archives remain embeddings-off. The 4 `-embeddings` archives (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) bundle PyPI ONNX Runtime `1.31.0` shared libraries verified by SHA-256 plus `LICENSE.onnxruntime` and `ThirdPartyNotices.onnxruntime.txt`. Native runners (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`) run clean-machine archive smoke tests with `ORT_DYLIB_PATH` unset.
+- The 7 default archives remain embeddings-off. The 4 `-embeddings` archives (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) bundle PyPI ONNX Runtime `1.31.0` shared libraries verified by SHA-256 plus `LICENSE.onnxruntime` and `ThirdPartyNotices.onnxruntime.txt`. Native runners (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`) run clean-machine archive smoke tests with the bundled library selected by `ORT_DYLIB_PATH` and verify that an unset path fails.
 
 ## Publish to crates.io
 

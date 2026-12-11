@@ -57,12 +57,6 @@ runs:
         components: ${{ inputs.components }}
     - if: inputs.cache == 'true'
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-    - name: Install unzip on Windows
-      if: runner.os == 'Windows' && inputs.tools != ''
-      shell: pwsh
-      run: |
-        choco install unzip --version=6.0.0.20250209 --yes --no-progress
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - if: inputs.tools != ''
       uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
       with:

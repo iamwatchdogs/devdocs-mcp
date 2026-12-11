@@ -217,7 +217,7 @@ refresh_days = 2
 
 The `[sources]` table names the origin and the license SPDX id. The optional `attribution` line stays declarative. The optional `expires` line is the enforced default: the first publish stamps it into the store. `source approve --expires` overwrites the stamped date. The table carries no `status`. A config entry with a `status` key fails validation with the key path `sources.<name>.status`. The mutable license state lives in the SQLite store — `sources.license_status`, `sources.license_expires_at`, and the audit lines in `meta` (docs/implementation/06 §License-gate state). `devdocs source approve` and `deny` move the state. The state machine semantics live in [07](07-ingest-pipeline.md) and [09](09-security-implementation.md).
 
-When a binary has `embeddings` and sets `index.embeddings = true`, `search` and `mcp` initialize the runtime before opening the store. `add` opens the store, checks the license gate, and initializes the runtime before ingest. The loader checks non-empty `ORT_DYLIB_PATH` first and then a sibling ONNX Runtime `1.31.0` library next to `devdocs`. It returns `StoreError::EmbeddingsRuntime` (`UPSTREAM_ERROR`, exit `3`) when the library is absent or incompatible.
+When a binary has `embeddings` and sets `index.embeddings = true`, `search` and `mcp` call `devdocs-store::ort_runtime::init_ort_environment` before opening the store. `add` opens the store and checks the license gate first, then initializes the runtime before ingest. The loader requires `ORT_DYLIB_PATH` to name an absolute ONNX Runtime `1.31.0` library path. It returns `StoreError::EmbeddingsRuntime` (`UPSTREAM_ERROR`, exit `3`) when the library is absent or incompatible.
 
 ## Storage layout
 

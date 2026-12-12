@@ -3,7 +3,7 @@ type: guide
 title: Architecture
 description: The layered design of devdocs as crates and types: layer map, crate graph, data flow, error model, concurrency model, configuration, storage layout, and the latency budget.
 tags: [devdocs, architecture, crates, errors, config]
-timestamp: 2026-11-16T00:00:00Z
+timestamp: 2026-12-11T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -154,7 +154,7 @@ The result shape matches the evidence contract in the research bundle (research:
 | 0 | Success (a hit, or a completed operation) | — |
 | 1 | Usage or configuration error | clap parse failure (remapped from clap's default 2), bad config file |
 | 2 | No result. Valid query, empty index or no match; an eval run with a gate FAIL or INCONCLUSIVE | retrieve returns `Miss`; the eval gate table ([14](14-benchmark-eval.md)) |
-| 3 | Upstream error. Fetch, network, git, parse, or transport read failure | ingest fetch guard, adapters |
+| 3 | Upstream error. Fetch, network, git, parse, transport read, or embeddings runtime failure | ingest fetch guard, adapters, `devdocs-store::ort_runtime` |
 | 4 | Budget exceeded with no deliverable content | retrieve budget packer |
 
 Deviation note. The research bundle maps exit 2 to "no result" (research: architecture.md §L4, DS §3). clap emits exit code 2 for argument errors by default. To keep the codes unambiguous, the CLI catches the clap error, prints the structured JSON error, and exits 1. The 0/2/3/4 semantics from the research stay intact.
@@ -216,6 +216,8 @@ refresh_days = 2
 ```
 
 The `[sources]` table names the origin and the license SPDX id. The optional `attribution` line stays declarative. The optional `expires` line is the enforced default: the first publish stamps it into the store. `source approve --expires` overwrites the stamped date. The table carries no `status`. A config entry with a `status` key fails validation with the key path `sources.<name>.status`. The mutable license state lives in the SQLite store — `sources.license_status`, `sources.license_expires_at`, and the audit lines in `meta` (docs/implementation/06 §License-gate state). `devdocs source approve` and `deny` move the state. The state machine semantics live in [07](07-ingest-pipeline.md) and [09](09-security-implementation.md).
+
+When a binary has `embeddings` and sets `index.embeddings = true`, `search` and `mcp` call `devdocs-store::ort_runtime::init_ort_environment` before opening the store. `add` opens the store and checks the license gate first, then initializes the runtime before ingest. The loader requires `ORT_DYLIB_PATH` to name an absolute ONNX Runtime `1.31.0` library path. It returns `StoreError::EmbeddingsRuntime` (`UPSTREAM_ERROR`, exit `3`) when the library is absent or incompatible.
 
 ## Storage layout
 

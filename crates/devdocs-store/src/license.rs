@@ -112,14 +112,25 @@ impl Store {
         }
 
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let expired = Self::sweep_expired_in(&tx, now, None)?;
+        tx.commit().map_err(StoreError::Sql)?;
+        Ok(expired)
+    }
 
+    /// Limit the sweep to one library when checking expiry inside a publish.
+    pub(crate) fn sweep_expired_in(
+        tx: &rusqlite::Transaction<'_>,
+        now: &str,
+        library: Option<&str>,
+    ) -> Result<usize, StoreError> {
         let mut statement = tx.prepare(
             "SELECT source_id, library, license_status FROM sources \
              WHERE license_expires_at IS NOT NULL AND license_expires_at <= ?1 \
+             AND (?2 IS NULL OR library = ?2 COLLATE NOCASE) \
              AND license_status NOT IN ('expired', 'denied', 'revoked')",
         )?;
         let due: Vec<(i64, String, String)> = statement
-            .query_map(params![now], |row| {
+            .query_map(params![now, library], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .map_err(StoreError::Sql)?
@@ -142,7 +153,7 @@ impl Store {
             )
             .map_err(StoreError::Sql)?;
             append_audit(
-                &tx,
+                tx,
                 library,
                 from.as_str(),
                 LicenseStatus::Expired.as_str(),
@@ -150,7 +161,6 @@ impl Store {
                 None,
             )?;
         }
-        tx.commit().map_err(StoreError::Sql)?;
         Ok(due.len())
     }
 }

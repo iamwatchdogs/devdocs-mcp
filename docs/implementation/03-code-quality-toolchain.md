@@ -3,7 +3,7 @@ type: guide
 title: Code Quality Toolchain
 description: The pinned toolchain, formatter policy, lint table, MSRV policy, docs policy, and the pull-request checklist for devdocs. Tool versions verified 2026-10-28, scan-gate tools 2026-11-12.
 tags: [devdocs, toolchain, rustfmt, clippy, msrv, opengrep, lizard, jscpd, trivy]
-timestamp: 2026-11-18T17:20:00Z
+timestamp: 2026-12-02T18:45:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -16,7 +16,7 @@ All tools verified 2026-10-28, except the scan gates verified 2026-11-12. Instal
 
 | Tool | Version | Purpose |
 |---|---|---|
-| rustc | 1.99.1 (pinned) | Compiler |
+| rustc | 1.100.1 (pinned) | Compiler |
 | rustfmt | ships with toolchain | Format |
 | clippy | ships with toolchain | Lint |
 | cargo-nextest | 0.9.150 | Test runner |
@@ -76,13 +76,13 @@ Test-code exception. `unwrap_used` and `expect_used` stay deny at the workspace 
 
 Place the allow at the top of test files only. Never in library code.
 
-Clippy churn note. Clippy 1.91 through 1.99 renamed and moved several lints (for example `empty_enum` to `empty_enums`). When the pinned toolchain advances, run `cargo clippy --workspace --all-targets` and fix renamed keys in `[workspace.lints]` first. A renamed key produces a warning, not a silent skip.
+Clippy churn note. Clippy 1.91 through 1.100 renamed and moved several lints (for example `empty_enum` to `empty_enums`). When the pinned toolchain advances, run `cargo clippy --workspace --all-targets` and fix renamed keys in `[workspace.lints]` first. A renamed key produces a warning, not a silent skip.
 
 ## Toolchain and MSRV policy
 
-- `rust-toolchain.toml` pins the exact dev toolchain (1.99.1). CI uses the same pin.
-- `rust-version = "1.90"` is the MSRV (root `Cargo.toml`), enforced by the `just msrv` recipe against toolchain 1.90.0.
-- CI runs one MSRV job: toolchain 1.90.0 with `cargo check --workspace --all-targets --locked`. The MSRV-aware resolver (stable since Cargo 1.84) picks compatible dependency versions.
+- `rust-toolchain.toml` pins the exact dev toolchain (`1.100.1`). CI uses the same pin.
+- `rust-version = "1.100.1"` is the MSRV (root `Cargo.toml`), enforced by `just msrv` against toolchain `1.100.1`.
+- CI runs 1 MSRV job on toolchain `1.100.1`. That job runs `just msrv` (`--workspace --all-targets --locked` and `-p devdocs --no-default-features --features embeddings --all-targets`). The MSRV-aware resolver (stable since Cargo 1.84) picks compatible dependency versions.
 - MSRV bumps are minor releases, not breaking. Bump only when a required dependency forces it. Record the bump in the release notes.
 - The pinned toolchain advances on a schedule: at most once per quarter, with a full CI run and a clippy-key check.
 

@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.100.1"
 license = "MIT"
 repository = "https://github.com/iamwatchdogs/devdocs-mcp"
 
@@ -69,7 +69,9 @@ ignore = "0.4.34"
 # token counting (optional, exact mode)
 tiktoken-rs = "0.12.1"
 # embeddings (optional, phase 3)
-fastembed = "7.5.0"
+hf-hub = { version = "0.5.0", default-features = false }
+fastembed = { version = "7.8.0", default-features = false, features = ["ort-load-dynamic", "fancy-regex"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-24"] }
 # dev
 insta = { version = "1.49.0", features = ["json", "redactions"] }
 proptest = "1.12.0"

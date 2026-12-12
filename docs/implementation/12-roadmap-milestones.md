@@ -3,7 +3,7 @@ type: guide
 title: Roadmap and Milestones
 description: The phased roadmap for devdocs with concrete milestones, scope, acceptance criteria, and effort. Each phase gate matches the research validation gates.
 tags: [devdocs, roadmap, milestones, gates]
-timestamp: 2026-11-30T00:00:00Z
+timestamp: 2026-12-11T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -51,6 +51,8 @@ Status note (2026-11-06): M5 is implemented. Its partial gate waits for the fixt
 Status note (2026-11-13): M10 is implemented. The golden set holds 48 questions across 3 libraries (next.js 16.2.9, zod 4.6.7, serde 1.0.229) and seven of the 8 task types (the poisoned case is not yet in the corpus), and the fixture corpus is committed: next.js and zod recorded via llms.txt, serde via git fixture replay at recorded commit `7fc3b4c` (a checked-out tree plus a commit-sha file, not a tag checkout) ([14](14-benchmark-eval.md) §Fixture corpus). The official gate run is PASS on every Phase 1 row (symbol recall 1.0, hit@5 1.0, p95 48.9 ms, version correctness 1.0, cost $0). The Retrieval-failures row stays INCONCLUSIVE and moves to M11 with the failure-rate baseline. The Phase 1 gate report records that baseline. The version-correctness definition was fixed before the run: abstentions leave the denominator ([01](01-tech-stack-decision.md)). The tracked gate report with the demo transcripts lives at `eval/reports/2026-11-13-pilot/`.
 
 Status note (2026-11-30): the Phase 1 baseline is 0.000, so the −49% relative change is undefined. A fresh 0.000 result leaves the Retrieval-failures gate INCONCLUSIVE ([14](14-benchmark-eval.md) §Gate table).
+
+Status note (2026-12-02): issue `#106` shipped the ONNX Runtime dynamic-loader foundation ahead of M12a (`#17`). The workspace now pins `rust-version = "1.100.1"`, `fastembed` `7.8.0`, and `ort` `=2.0.0-rc.15`. `devdocs-store::ort_runtime` requires `ORT_DYLIB_PATH` to name an absolute ONNX Runtime `1.31.0` library path, and returns `StoreError::EmbeddingsRuntime` (`UPSTREAM_ERROR`, exit `3`) on failure. `devdocs/Cargo.toml` forwards `embeddings` to `devdocs-store/embeddings`, and `release.yml` adds 4 `-embeddings` archives alongside the 7 default archives. Issue `#17` adds the vector schema (`0009_chunks_vec.sql`) and ingest embeddings. Query-side vector search and hybrid scoring remain for `#20`.
 
 ## Definition of done
 

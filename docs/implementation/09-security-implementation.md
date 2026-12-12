@@ -3,7 +3,7 @@ type: guide
 title: Security Implementation
 description: The mapping from the research threat model to concrete controls in code, the fetch-guard invariants and tests, injection-filter operations, storage controls, and the security checklist.
 tags: [devdocs, security, ssrf, injection, licensing]
-timestamp: 2026-11-18T16:35:00Z
+timestamp: 2026-12-07T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -71,6 +71,10 @@ The filter flags. It does not silently rewrite (research: security-licensing.md 
 - The same pass runs over output rendering as a second gate.
 - The pass iterates resolve-and-rewrite to a fixed point: a replacement can shift surviving text into a later candidate's context window, and the context-gated AWS rule can chain marker-to-marker. When the gated passes still change the text at the iteration bound — they did not converge — the pass fails closed: context-free passes repeat, taking every remaining candidate, to their own fixed point. Over-redaction costs a manual review; a surviving secret costs a poisoned context (recall-first above).
 - Logs carry provenance, not user queries (research: security-licensing.md §2 item 8). `--verbose` prints queries locally. Nothing leaves the machine in v1 because there is no telemetry.
+
+## ONNX Runtime trust boundary
+
+Embedding support loads native code from the absolute path in `ORT_DYLIB_PATH`. The operator must select a trusted library and protect it and its parent directories from untrusted writes. Automatic executable-sibling lookup is disabled because the executable path is not a reliable trust boundary. For elevated execution, the caller must also provide a trusted environment; accepting `ORT_DYLIB_PATH` from an untrusted caller can execute attacker-controlled code.
 
 ## Local storage controls
 

@@ -1917,3 +1917,33 @@ async fn ingest_quarantines_a_directive_chunk_despite_a_closer_in_the_breadcrumb
         );
     }
 }
+
+#[cfg(feature = "embeddings")]
+#[tokio::test]
+async fn embeddings_require_approval_before_model_loading_or_publish() {
+    let dir = fixture_dir();
+    let fixture = FixtureSet::load(dir.path()).unwrap();
+    let mut config = config();
+    config.index.embeddings = true;
+    let guard = FetchGuard::from_fetch_config(&config.fetch);
+    let db = tempfile::tempdir().unwrap();
+    let store = Arc::new(devdocs_testkit::open_migrated(&db.path().join("docs.db")).unwrap());
+    let url = Url::parse("https://docs.acme.test/llms.txt").unwrap();
+    let error = IngestJob::new(&config, &guard, Some(&fixture))
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        devdocs_ingest::IngestError::Store(devdocs_store::StoreError::LicenseNotApproved {
+            status: LicenseStatus::ApprovedIndex
+        })
+    ));
+    assert_eq!(
+        store
+            .search_fts(&devdocs_store::build_match_query("cursors"), 10)
+            .unwrap()
+            .len(),
+        0
+    );
+}

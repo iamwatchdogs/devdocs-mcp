@@ -3,7 +3,7 @@ type: guide
 title: Data Model
 description: The complete SQLite schema for devdocs, the FTS5 configuration, the migration system, and the hashing policy. Targets SQLite 3.54 bundled in rusqlite 0.41.
 tags: [devdocs, sqlite, fts5, schema, migrations]
-timestamp: 2026-11-30T12:00:00Z
+timestamp: 2026-12-01T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -197,7 +197,9 @@ CREATE TABLE chunks_vec (
 );
 ```
 
-The scan is in-process Rust over the blobs (hamming distance on bytes). sqlite-vec stays out of the dependency tree while it is dormant (verified 2026-10-28: last release 2026-05-18, pre-v1.0). At 100,000 vectors of 384 dimensions the table is about 4.8 MB of bits plus overhead, and a full scan stays far under the 400 ms gate.
+Migration `0009_chunks_vec.sql` creates the table in every build so that the schema version stays the same when a user changes build features. Each blob packs one sign bit per dimension, least-significant bit first: a non-negative value sets the bit. The packed bits are followed by the vector norm as a little-endian IEEE 754 `f32`. The `meta` keys `embedding_model`, `embedding_dimensions`, and `embedding_generation` record the vector identity. The generation value is `binary-sign-le-f32-v1:{model}:{dims}`. A publish refuses an identity change while vectors from another source remain.
+
+The planned query-side scan runs in-process over the blobs (hamming distance on bytes). sqlite-vec stays out of the dependency tree while it is dormant (verified 2026-10-28: last release 2026-05-18, pre-v1.0). A separate measurement with SQLite 3.50.4 used 6,512,640 bytes (6.21 MiB) for `chunks_vec` with 100,000 rows of 52-byte blobs. That measurement excludes chunk text and FTS storage. The migration test checks that the full schema and 100,000 vector rows fit within 20 MiB; it does not assert the exact table measurement. The scan latency remains a gate to verify when query-side search lands.
 
 ## Migrations
 

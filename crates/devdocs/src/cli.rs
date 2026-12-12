@@ -531,9 +531,7 @@ fn run_db_quarantine_command(cli: &Cli, op: &QuarantineOp) -> Result<(), Error> 
                 write_stdout_line(&format!(
                     "released chunk {chunk_id} from {}{}",
                     from.as_str(),
-                    note.as_deref()
-                        .map(|note| format!(" — {note}"))
-                        .unwrap_or_default()
+                    note.as_deref().map_or_default(|note| format!(" — {note}"))
                 ))?;
             }
             Ok(())
@@ -837,8 +835,7 @@ fn summarize_open(envelope: &devdocs_model::ResultEnvelope) -> String {
     let mut out = envelope
         .results
         .first()
-        .map(|item| escape_control(&item.snippet))
-        .unwrap_or_default();
+        .map_or_default(|item| escape_control(&item.snippet));
     if let Some(item) = envelope.results.first() {
         let _ = writeln!(
             out,

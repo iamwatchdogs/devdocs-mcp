@@ -8,6 +8,36 @@ use thiserror::Error as ThisError;
 
 use crate::guard::GuardError;
 
+/// Why local embedding generation failed.
+#[cfg(feature = "embeddings")]
+#[derive(Debug, ThisError)]
+pub enum EmbeddingError {
+    /// A required model file is absent from the local cache.
+    #[error("model file {name} is missing from the cache; see README for download instructions")]
+    MissingModelFile {
+        /// The model-relative file name.
+        name: String,
+    },
+    /// A cached model file could not be read.
+    #[error("could not read model file {}: {source}", path.display())]
+    ReadModelFile {
+        /// The cached file path.
+        path: std::path::PathBuf,
+        /// The underlying filesystem failure.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The model could not be initialized.
+    #[error("model initialization failed: {0}")]
+    Initialization(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// Model inference failed.
+    #[error("model inference failed: {0}")]
+    Inference(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The model returned an unexpected vector count or dimension.
+    #[error("model returned an unexpected vector count or dimension")]
+    InvalidOutputShape,
+}
+
 /// Why an ingest run failed.
 #[derive(Debug, ThisError)]
 pub enum IngestError {
@@ -43,6 +73,10 @@ pub enum IngestError {
         /// The library name the caller passed.
         actual: String,
     },
+    /// The embedding model could not load or process the chunks.
+    #[cfg(feature = "embeddings")]
+    #[error("embedding: {0}")]
+    Embedding(#[from] EmbeddingError),
     /// The tokenizer could not load or the limits are inconsistent.
     #[error("tokenizer: {message}")]
     Tokenizer {

@@ -74,6 +74,23 @@ pub fn run_search(
     )
 }
 
+/// Initializes the ONNX Runtime environment when compiled with `embeddings`
+/// and `config.index.embeddings` is enabled.
+///
+/// # Errors
+/// [`Error::Upstream`] (`UPSTREAM_ERROR`, exit 3) if the ONNX Runtime shared
+/// library is missing or fails to initialize.
+#[cfg_attr(not(feature = "embeddings"), allow(clippy::unnecessary_wraps))]
+pub(crate) fn ensure_embeddings_runtime(config: &Config) -> Result<(), Error> {
+    #[cfg(feature = "embeddings")]
+    if config.index.embeddings {
+        let _ = devdocs_store::init_ort_environment().map_err(|e| wiring::map_store_error(&e))?;
+    }
+    #[cfg(not(feature = "embeddings"))]
+    let _ = config;
+    Ok(())
+}
+
 /// Runs a search with the session recording policy for the output mode.
 ///
 /// # Errors
@@ -87,6 +104,7 @@ pub(crate) fn run_search_with_mode(
     cursor: Option<u64>,
     session: Option<(&str, bool)>,
 ) -> Result<ResultEnvelope, Error> {
+    ensure_embeddings_runtime(config)?;
     let store = wiring::open_store(config, false)?;
     let plan = devdocs_retrieve::Plan {
         limit: limit.unwrap_or(config.search.limit_default),
@@ -341,6 +359,7 @@ pub fn run_add(
                 return Err(error);
             }
         };
+        ensure_embeddings_runtime(config)?;
         return run_add_git(config, &store, &index_url, &grant.name, pin, fixture_dir);
     }
 
@@ -352,6 +371,7 @@ pub fn run_add(
             return Err(error);
         }
     };
+    ensure_embeddings_runtime(config)?;
 
     // 3. The fixture set, when replaying.
     let fixture = fixture_dir
@@ -412,6 +432,7 @@ fn run_add_git(
     pin: &str,
     fixture_dir: Option<&std::path::Path>,
 ) -> Result<serde_json::Value, Error> {
+    ensure_embeddings_runtime(config)?;
     let guard = devdocs_ingest::FetchGuard::from_fetch_config(&config.fetch);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -940,6 +961,7 @@ pub fn run_mcp(config: &Config, transport: &str) -> Result<(), Error> {
             "unsupported transport {transport}: only stdio is supported"
         )));
     }
+    ensure_embeddings_runtime(config)?;
     // The runtime is local to the command, the same shape the ingest
     // commands run their async work in: the rest of the CLI stays
     // synchronous, and no second runtime spawns inside the serve loop.
@@ -994,6 +1016,11 @@ fn map_ingest_error(error: devdocs_ingest::IngestError) -> Error {
         E::Tokenizer { message } => Error::Upstream {
             code: UpstreamCode::UpstreamError,
             detail: format!("tokenizer: {message}"),
+        },
+        #[cfg(feature = "embeddings")]
+        E::Embedding(message) => Error::Upstream {
+            code: UpstreamCode::UpstreamError,
+            detail: format!("embeddings: {message}"),
         },
         E::TotalTimeout { seconds } => Error::Upstream {
             code: UpstreamCode::UpstreamError,
@@ -1077,6 +1104,19 @@ mod tests {
     use devdocs_model::config::{Config, SourceConfig};
     use devdocs_model::error::{Error, UpstreamCode};
     use url::Url;
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn embedding_errors_map_to_upstream_error() {
+        let error = devdocs_ingest::error::EmbeddingError::MissingModelFile {
+            name: "model.onnx".to_owned(),
+        };
+        let Error::Upstream { code, detail } = map_ingest_error(error.into()) else {
+            panic!("expected an upstream error");
+        };
+        assert_eq!(code, UpstreamCode::UpstreamError);
+        assert!(detail.contains("model.onnx"));
+    }
 
     /// A config with one registered acme entry, the shape the gate tests
     /// use.

@@ -1105,6 +1105,19 @@ mod tests {
     use devdocs_model::error::{Error, UpstreamCode};
     use url::Url;
 
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn embedding_errors_map_to_upstream_error() {
+        let error = devdocs_ingest::error::EmbeddingError::MissingModelFile {
+            name: "model.onnx".to_owned(),
+        };
+        let Error::Upstream { code, detail } = map_ingest_error(error.into()) else {
+            panic!("expected an upstream error");
+        };
+        assert_eq!(code, UpstreamCode::UpstreamError);
+        assert!(detail.contains("model.onnx"));
+    }
+
     /// A config with one registered acme entry, the shape the gate tests
     /// use.
     fn config_with_acme() -> Config {

@@ -8,15 +8,18 @@ use hf_hub::Cache;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
-use crate::IngestError;
+use crate::{IngestError, error::EmbeddingError};
 
 const MODEL_DIMENSIONS: usize = 384;
 const MODEL_REPOSITORY: &str = "Xenova/bge-small-en-v1.5";
 // Bump the input version when segmentation or embedding text changes.
 const FORMAT_VERSION: &str = "bge-small-en-v1.5/input-v1/cls/fastembed-7.8.0/binary-v1";
 
-fn failure(error: impl std::fmt::Display) -> IngestError {
-    IngestError::Embedding(error.to_string())
+fn read_model_file(path: &std::path::Path) -> Result<Vec<u8>, EmbeddingError> {
+    std::fs::read(path).map_err(|source| EmbeddingError::ReadModelFile {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 pub(crate) fn embed_chunks(
@@ -32,12 +35,12 @@ pub(crate) fn embed_chunks(
     let mut digest = Sha256::new();
     digest.update(FORMAT_VERSION.as_bytes());
     let mut load = |name: &str| -> Result<Vec<u8>, IngestError> {
-        let path = repo.get(name).ok_or_else(|| {
-            failure(format!(
-                "model file {name} is missing from the cache; see README for download instructions"
-            ))
-        })?;
-        let bytes = std::fs::read(path).map_err(failure)?;
+        let path = repo
+            .get(name)
+            .ok_or_else(|| EmbeddingError::MissingModelFile {
+                name: name.to_owned(),
+            })?;
+        let bytes = read_model_file(&path)?;
         digest.update((name.len() as u64).to_le_bytes());
         digest.update(name.as_bytes());
         digest.update((bytes.len() as u64).to_le_bytes());
@@ -64,13 +67,13 @@ pub(crate) fn embed_chunks(
         model,
         InitOptionsUserDefined::new().with_environment(environment),
     )
-    .map_err(failure)?;
+    .map_err(|error| EmbeddingError::Initialization(error.into()))?;
     let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
-    let values = embedder.embed(texts, None).map_err(failure)?;
+    let values = embedder
+        .embed(texts, None)
+        .map_err(|error| EmbeddingError::Inference(error.into()))?;
     if values.len() != chunks.len() || values.iter().any(|value| value.len() != MODEL_DIMENSIONS) {
-        return Err(IngestError::Embedding(
-            "model returned an unexpected vector count or dimension".to_owned(),
-        ));
+        return Err(EmbeddingError::InvalidOutputShape.into());
     }
     let vectors = values
         .iter()
@@ -83,6 +86,24 @@ pub(crate) fn embed_chunks(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn unreadable_model_file_retains_path_and_io_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing.onnx");
+        let error = read_model_file(&path).unwrap_err();
+        assert!(std::error::Error::source(&error).is_some());
+        match error {
+            EmbeddingError::ReadModelFile {
+                path: actual,
+                source,
+            } => {
+                assert_eq!(actual, path);
+                assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
 
     #[test]
     #[ignore = "requires the model cache and ONNX Runtime"]

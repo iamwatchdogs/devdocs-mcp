@@ -1313,7 +1313,7 @@ mod tests {
         let mut replacement = chunk;
         replacement.text = "new content".to_owned();
         let error = publish_embeddings(&store, &record, &[replacement], |_| {
-            Err(IngestError::Embedding("fake failure".to_owned()))
+            Err(crate::error::EmbeddingError::InvalidOutputShape.into())
         })
         .unwrap_err();
         assert!(matches!(error, IngestError::Embedding(_)));

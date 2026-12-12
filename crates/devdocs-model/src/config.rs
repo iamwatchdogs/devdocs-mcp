@@ -775,12 +775,38 @@ impl Config {
     /// validation.
     pub fn validate_file(path: &Path) -> Result<(), Error> {
         let partial = read_layer(path)?;
-        for (name, source) in &partial.sources {
-            let key = format!("sources.{name}");
-            source.parsed_url(&key)?;
-            source.parsed_expires(&key)?;
+        validate_sources(&partial.sources)
+    }
+
+    /// Validates that every configured source entry has a valid URL,
+    /// expiry date, and distinct URL.
+    ///
+    /// # Errors
+    /// [`Error::ConfigInvalid`] when any source entry is invalid or two
+    /// entries share a URL.
+    pub fn validate_sources(&self) -> Result<(), Error> {
+        validate_sources(&self.sources)
+    }
+
+    /// Finds the unique registry entry whose parsed URL matches `url`.
+    ///
+    /// # Errors
+    /// [`Error::ConfigInvalid`] when any entry carries an unparsable URL or
+    /// two entries share `url`.
+    pub fn source_by_url(&self, url: &url::Url) -> Result<Option<(&str, &SourceConfig)>, Error> {
+        let mut matched: Option<(&str, &SourceConfig)> = None;
+        for (name, entry) in &self.sources {
+            let Some(candidate) = entry.parsed_url(&format!("sources.{name}"))? else {
+                continue;
+            };
+            if candidate.as_str() == url.as_str() {
+                if let Some((first, _)) = matched {
+                    return Err(duplicate_url_error(name, first, url));
+                }
+                matched = Some((name.as_str(), entry));
+            }
         }
-        Ok(())
+        Ok(matched)
     }
 
     /// Load the configuration from one file layer alone: no user config,
@@ -861,16 +887,8 @@ impl Config {
             )
         });
 
-        let sources = partial
-            .sources
-            .iter()
-            .map(|(name, source)| {
-                let key = format!("sources.{name}");
-                source.parsed_url(&key)?;
-                source.parsed_expires(&key)?;
-                Ok((name.clone(), source.clone()))
-            })
-            .collect::<Result<BTreeMap<_, _>, Error>>()?;
+        validate_sources(&partial.sources)?;
+        let sources = partial.sources.clone();
 
         Ok(Self {
             fetch: FetchConfig {
@@ -917,6 +935,27 @@ impl Config {
             index_db: config.index.path,
         })
     }
+}
+
+fn duplicate_url_error(name: &str, existing: &str, url: &url::Url) -> Error {
+    Error::ConfigInvalid {
+        key_path: format!("sources.{name}.url"),
+        reason: format!("duplicates sources.{existing}.url ({url})"),
+    }
+}
+
+fn validate_sources(sources: &BTreeMap<String, SourceConfig>) -> Result<(), Error> {
+    let mut seen_urls: BTreeMap<String, String> = BTreeMap::new();
+    for (name, source) in sources {
+        let key = format!("sources.{name}");
+        if let Some(url) = source.parsed_url(&key)?
+            && let Some(existing) = seen_urls.insert(url.as_str().to_owned(), name.clone())
+        {
+            return Err(duplicate_url_error(name, &existing, &url));
+        }
+        source.parsed_expires(&key)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1488,6 +1527,29 @@ refresh_days = 2
         assert_eq!(
             json,
             r#"{"user_config":"/u/config.toml","project_config":null,"data_root":"/d","index_db":"/d/docs.db"}"#
+        );
+    }
+
+    #[test]
+    fn duplicate_source_urls_are_rejected_by_validation_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[sources.alpha]\nurl = \"https://docs.example.test/llms.txt\"\n\n[sources.beta]\nurl = \"https://docs.example.test/llms.txt\"\n",
+        )
+        .unwrap();
+
+        let err = Config::validate_file(&path).unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref key_path, ref reason } if key_path == "sources.beta.url" && reason.contains("sources.alpha.url")),
+            "unexpected error: {err:?}"
+        );
+
+        let err = Config::load_file_layer(&path).unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref key_path, ref reason } if key_path == "sources.beta.url" && reason.contains("sources.alpha.url")),
+            "unexpected error: {err:?}"
         );
     }
 }

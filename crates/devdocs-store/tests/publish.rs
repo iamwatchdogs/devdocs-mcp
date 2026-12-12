@@ -2273,3 +2273,106 @@ fn embedding_license_check_withdraws_all_versions_only_for_terminal_states() {
         vec![LicenseStatus::Denied]
     );
 }
+
+#[test]
+fn sync_operations_preserve_exact_case_variant_source_identities() {
+    use devdocs_model::CorpusEntry;
+    use devdocs_store::{GenerationGuard, SyncMetadata};
+
+    let rig = rig();
+    let mut upper = source(LicenseStatus::ApprovedIndex);
+    upper.library = "Acme".to_owned();
+    let mut lower = upper.clone();
+    lower.library = "acme".to_owned();
+
+    let old_time = OffsetDateTime::now_utc() - time::Duration::days(60);
+    let recent_time = OffsetDateTime::now_utc();
+    let upper_meta = SyncMetadata {
+        checked_at: old_time,
+        fingerprint: [1; 32],
+        root_etag: Some("upper".to_owned()),
+        generation: 0,
+    };
+    let lower_meta = SyncMetadata {
+        checked_at: recent_time,
+        fingerprint: [2; 32],
+        root_etag: Some("lower".to_owned()),
+        generation: 0,
+    };
+
+    rig.store
+        .publish_generation_with_sync(&upper, &[chunk(0, None, "upper body")], &upper_meta)
+        .unwrap();
+    rig.store
+        .publish_generation_with_sync(&lower, &[chunk(0, None, "lower body")], &lower_meta)
+        .unwrap();
+
+    assert_eq!(rig.store.source_generation(&upper).unwrap(), Some(0));
+    assert_eq!(rig.store.source_generation(&lower).unwrap(), Some(0));
+
+    let saved_upper = rig.store.sync_metadata(&upper).unwrap().unwrap();
+    let saved_lower = rig.store.sync_metadata(&lower).unwrap().unwrap();
+    assert_eq!(saved_upper.fingerprint, [1; 32]);
+    assert_eq!(saved_upper.root_etag.as_deref(), Some("upper"));
+    assert_eq!(saved_lower.fingerprint, [2; 32]);
+    assert_eq!(saved_lower.root_etag.as_deref(), Some("lower"));
+
+    let entry_for = |library: &str| CorpusEntry {
+        library: library.to_owned(),
+        version: upper.version.clone(),
+        kind: upper.kind.as_str().to_owned(),
+        origin_url: upper.origin_url.to_string(),
+        commit_sha: None,
+    };
+    assert!(rig.store.is_sync_due(&entry_for("Acme"), 30).unwrap());
+    assert!(!rig.store.is_sync_due(&entry_for("acme"), 30).unwrap());
+
+    let next_upper = SyncMetadata {
+        checked_at: recent_time,
+        fingerprint: [1; 32],
+        root_etag: Some("upper-next".to_owned()),
+        generation: saved_upper.generation,
+    };
+    assert!(
+        rig.store
+            .record_unchanged_sync(&upper, &next_upper, &[1; 32])
+            .unwrap()
+    );
+    assert_eq!(rig.store.source_generation(&upper).unwrap(), Some(1));
+    assert_eq!(rig.store.source_generation(&lower).unwrap(), Some(0));
+
+    let next_lower = SyncMetadata {
+        checked_at: recent_time,
+        fingerprint: [3; 32],
+        root_etag: Some("lower-next".to_owned()),
+        generation: saved_lower.generation,
+    };
+    rig.store
+        .publish_synced_generation(
+            &lower,
+            &[chunk(0, None, "lower updated")],
+            &next_lower,
+            GenerationGuard::Exact(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(rig.store.source_generation(&upper).unwrap(), Some(1));
+    assert_eq!(rig.store.source_generation(&lower).unwrap(), Some(1));
+    assert_eq!(
+        rig.store
+            .sync_metadata(&upper)
+            .unwrap()
+            .unwrap()
+            .root_etag
+            .as_deref(),
+        Some("upper-next")
+    );
+    assert_eq!(
+        rig.store
+            .sync_metadata(&lower)
+            .unwrap()
+            .unwrap()
+            .root_etag
+            .as_deref(),
+        Some("lower-next")
+    );
+}

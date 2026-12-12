@@ -27,7 +27,7 @@ mod sync;
 #[cfg(feature = "embeddings")]
 pub use embeddings::QuantizedVector;
 pub use error::StoreError;
-pub use hash::{canonical_body, content_hash, fast_hash};
+pub use hash::{canonical_body, content_hash, fast_hash, raw_content_hash};
 pub use migrate::{
     AppliedMigration, MIGRATION_COUNT, MigrateOptions, migrate, migrate_with_options,
 };

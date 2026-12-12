@@ -1195,7 +1195,7 @@ fn hash_corpus(docs: &[PageDocument], settings: &str) -> ([u8; 32], bool) {
             let clean = if location {
                 clean.escape_debug().to_string()
             } else {
-                devdocs_store::canonical_body(&clean).into_owned()
+                clean
             };
             let _ = write!(input, "{}:{}", clean.len(), clean);
         }
@@ -1208,7 +1208,10 @@ fn hash_corpus(docs: &[PageDocument], settings: &str) -> ([u8; 32], bool) {
             input.push_str("none");
         }
     }
-    (devdocs_store::content_hash(&input), sensitive_location)
+    (
+        devdocs_store::raw_content_hash(input.as_bytes()),
+        sensitive_location,
+    )
 }
 
 async fn fingerprint_corpus(
@@ -1615,7 +1618,8 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(original, changed);
-        assert_eq!(original, normalized);
+        assert_ne!(normalized, changed);
+        assert_ne!(original, normalized);
     }
 
     #[tokio::test]
@@ -2222,5 +2226,30 @@ mod tests {
         assert!(token_sensitive);
         assert!(!literal_sensitive);
         assert_ne!(token_hash, literal_hash);
+    }
+
+    #[test]
+    fn hash_corpus_preserves_line_endings_while_dedup_collapses_them() {
+        let lf = PageDocument {
+            path: "https://example.com/a.md".to_owned(),
+            body: "# A\n\nalpha\n".to_owned(),
+            page_url: None,
+        };
+        let crlf = PageDocument {
+            path: "https://example.com/a.md".to_owned(),
+            body: "# A\r\n\r\nalpha\r\n".to_owned(),
+            page_url: None,
+        };
+
+        let (lf_hash, lf_sensitive) = hash_corpus(std::slice::from_ref(&lf), "settings");
+        let (crlf_hash, crlf_sensitive) = hash_corpus(std::slice::from_ref(&crlf), "settings");
+
+        assert!(!lf_sensitive);
+        assert!(!crlf_sensitive);
+        assert_ne!(lf_hash, crlf_hash);
+
+        let mut docs = vec![lf, crlf];
+        assert_eq!(dedup_pages(&mut docs), 1);
+        assert_eq!(docs.len(), 1);
     }
 }

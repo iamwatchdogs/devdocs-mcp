@@ -963,12 +963,12 @@ impl<'a> IngestJob<'a> {
             let record_copy = record.clone();
             let metadata_copy = metadata.clone();
             let expected = previous.as_ref().map_or(fingerprint, |old| old.fingerprint);
-            let unchanged = tokio::task::spawn_blocking(move || {
+            let observed_license = tokio::task::spawn_blocking(move || {
                 store_copy.record_unchanged_sync(&record_copy, &metadata_copy, &expected)
             })
             .await
             .map_err(|join| IngestError::Join(join.to_string()))??;
-            if let Some(license_status) = unchanged {
+            if let Some(license_status) = observed_license {
                 run.events.unchanged_sources = 1;
                 return Ok(IngestOutcome {
                     library: library.to_owned(),

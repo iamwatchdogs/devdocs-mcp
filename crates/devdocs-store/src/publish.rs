@@ -257,7 +257,7 @@ impl Store {
         let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let stored = crate::license::read_license_states(&tx, library)?;
-        if deactivate_terminal(&tx, library, &stored)?.is_some() {
+        if crate::license::deactivate_terminal(&tx, library, &stored)?.is_some() {
             tx.commit().map_err(StoreError::Sql)?;
         }
         Ok(stored)
@@ -293,12 +293,8 @@ impl Store {
         let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        // TOCTOU recheck: the caller-supplied record is stale when any of
-        // the library's rows carries a terminal stored state, a passed
-        // expiry (including on `pending_review` rows), or `pending_review`
-        // after the fetch gate read it. Terminal and expiry withdrawals
-        // commit before the refusal returns; `pending_review` without a
-        // passed expiry rolls back without writing.
+        // TOCTOU recheck: enforce the library-wide gate inside the commit
+        // (docs/implementation/09 §License gate enforcement points, point 2).
         let (tx, stored) = match crate::license::enforce_library_gate(tx, &src.library) {
             Ok(ok) => ok,
             Err(StoreError::LicenseNotApproved {
@@ -397,28 +393,6 @@ impl Store {
         tx.commit().map_err(StoreError::Sql)?;
         Ok(())
     }
-}
-
-#[cfg(feature = "embeddings")]
-fn deactivate_terminal(
-    tx: &rusqlite::Transaction<'_>,
-    library: &str,
-    stored: &[devdocs_model::LicenseStatus],
-) -> Result<Option<devdocs_model::LicenseStatus>, StoreError> {
-    let terminal = stored.iter().copied().find(|state| state.is_terminal());
-    if terminal.is_some() {
-        deactivate_library(tx, library)?;
-    }
-    Ok(terminal)
-}
-
-#[cfg(feature = "embeddings")]
-fn deactivate_library(tx: &rusqlite::Transaction<'_>, library: &str) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
-        params![library],
-    )?;
-    Ok(())
 }
 
 /// Loads the rows a withdrawal matches: `(source_id, library,

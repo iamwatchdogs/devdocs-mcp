@@ -37,28 +37,29 @@ pub(crate) fn withdraw_expired_library(
     Ok(expired)
 }
 
-/// Enforces the library-wide license gate inside a write transaction.
-///
-/// Precedence:
-/// 1. Terminal refusal (`denied`, `expired`, `revoked`): deactivates every
-///    row of `library`, commits `tx`, and returns
-///    [`StoreError::LicenseNotApproved`].
-/// 2. Passed expiry: sweeps non-terminal rows of `library` (including
-///    `pending_review`) to `expired` with `auto:expiry`, deactivates every
-///    row of `library`, commits `tx`, and returns
-///    [`StoreError::LicenseNotApproved`].
-/// 3. `pending_review`: refuses with [`StoreError::LicenseNotApproved`]
-///    without committing any writes (dropping `tx` rolls back).
+pub(crate) fn deactivate_terminal(
+    tx: &rusqlite::Transaction<'_>,
+    library: &str,
+    stored: &[LicenseStatus],
+) -> Result<Option<LicenseStatus>, StoreError> {
+    let terminal = stored.iter().copied().find(|state| state.is_terminal());
+    if terminal.is_some() {
+        tx.execute(
+            "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
+            params![library],
+        )?;
+    }
+    Ok(terminal)
+}
+
+/// Enforces the library-wide license gate inside a write transaction
+/// (docs/implementation/09 §License gate enforcement points, point 2).
 pub(crate) fn enforce_library_gate<'conn>(
     tx: rusqlite::Transaction<'conn>,
     library: &str,
 ) -> Result<(rusqlite::Transaction<'conn>, Vec<LicenseStatus>), StoreError> {
     let stored = read_license_states(&tx, library)?;
-    if let Some(terminal) = stored.iter().copied().find(|state| state.is_terminal()) {
-        tx.execute(
-            "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
-            params![library],
-        )?;
+    if let Some(terminal) = deactivate_terminal(&tx, library, &stored)? {
         tx.commit().map_err(StoreError::Sql)?;
         return Err(StoreError::LicenseNotApproved { status: terminal });
     }

@@ -384,8 +384,9 @@ impl FetchGuard {
         etag: Option<&str>,
     ) -> Result<GuardResponse, GuardError> {
         let deadline = Instant::now() + self.timeout;
-        let mut response = self.send(url, etag, deadline, 0).await?;
+        let etag = etag.and_then(|tag| reqwest::header::HeaderValue::from_str(tag).ok());
         let mut conditional = etag.is_some();
+        let mut response = self.send(url, etag, deadline, 0).await?;
         if conditional && let Some(target) = redirect_target(&response) {
             // The validator belongs only to the original URL. Count this hop
             // against the same limit as later redirects.
@@ -450,14 +451,13 @@ impl FetchGuard {
     async fn send(
         &self,
         url: &Url,
-        etag: Option<&str>,
+        etag: Option<reqwest::header::HeaderValue>,
         deadline: Instant,
         redirects: usize,
     ) -> Result<reqwest::Response, GuardError> {
         self.check(url)?;
         let pinned = self.resolve_pinned(url, deadline).await?;
 
-        let etag = etag.and_then(|tag| reqwest::header::HeaderValue::from_str(tag).ok());
         let client = self.build_pinned_client(url, pinned, etag.is_some(), redirects)?;
 
         // The request spends only the budget left after the lookup; an

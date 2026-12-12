@@ -317,3 +317,30 @@ async fn conditional_redirect_rechecks_the_received_target() {
         .unwrap_err();
     assert!(matches!(error, GuardError::BlockedAddress { .. }));
 }
+
+#[tokio::test]
+async fn invalid_etag_omits_if_none_match_and_rejects_unsolicited_not_modified() {
+    use wiremock::matchers::header_exists;
+
+    let server = MockServer::start().await;
+    Mock::given(path("/llms.txt"))
+        .and(header_exists("if-none-match"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(path("/llms.txt"))
+        .respond_with(ResponseTemplate::new(304))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let error = test_guard(1024, 5_000, 3)
+        .get_conditional(&url, Some("bad\netag"))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        GuardError::Http { status, .. } if status == reqwest::StatusCode::NOT_MODIFIED
+    ));
+}

@@ -426,3 +426,63 @@ async fn sync_revalidates_distinct_query_sources_with_their_own_etags() {
         assert_eq!(result.events.not_modified_responses, 1);
     }
 }
+
+#[tokio::test]
+async fn replay_ignores_invalid_etag_and_subsequent_sync_sends_unconditional_request() {
+    let server = MockServer::start().await;
+    mount_ok(&server, "/llms.txt", INDEX).await;
+    mount_ok(&server, "/intro.md", INTRO).await;
+
+    let index_url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let intro_url = url::Url::parse(&format!("{}/intro.md", server.uri())).unwrap();
+
+    let recorder = devdocs_ingest::Recorder::new();
+    recorder.record_with_etag(
+        &index_url,
+        &index_url,
+        200,
+        &[],
+        INDEX,
+        Some("\"bad\netag\""),
+    );
+    recorder.record_with_etag(&intro_url, &intro_url, 200, &[], INTRO, None);
+    let fixture_dir = tempfile::tempdir().unwrap();
+    recorder.write(fixture_dir.path()).unwrap();
+    let fixture = devdocs_ingest::fixture::FixtureSet::load(fixture_dir.path()).unwrap();
+
+    let db = tempfile::tempdir().unwrap();
+    let db_path = db.path().join("docs.db");
+    let store = Arc::new(devdocs_testkit::open_migrated(&db_path).unwrap());
+    let config = config(index_url.as_str());
+    let guard = test_guard(&config);
+
+    IngestJob::new(&config, &guard, Some(&fixture))
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+
+    let mut etag_count = i64::MAX;
+    devdocs_testkit::open_migrated_and(&db_path, |conn| {
+        etag_count = conn.query_row("SELECT COUNT(*) FROM sync_etags", [], |row| row.get(0))?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(etag_count, 0);
+
+    let result = IngestJob::new(&config, &guard, None)
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(result.events.not_modified_responses, 0);
+
+    let requests = server.received_requests().await.unwrap();
+    let index_req = requests
+        .iter()
+        .find(|req| req.url.path() == "/llms.txt")
+        .expect("sync should request /llms.txt");
+    assert!(
+        !index_req.headers.contains_key("if-none-match"),
+        "invalid fixture etag must not be sent as If-None-Match"
+    );
+}

@@ -1072,7 +1072,11 @@ impl<'a> IngestJob<'a> {
                     .lock()
                     .map_err(|e| IngestError::Join(e.to_string()))?;
                 if state.root == url.as_str() {
-                    state.etag = recorded.headers.get("etag").cloned();
+                    state.etag = recorded
+                        .headers
+                        .get("etag")
+                        .filter(|tag| reqwest::header::HeaderValue::from_str(tag).is_ok())
+                        .cloned();
                     if etag.is_some() && etag == state.etag {
                         state.not_modified += 1;
                     }

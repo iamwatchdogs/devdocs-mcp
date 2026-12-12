@@ -457,6 +457,7 @@ impl FetchGuard {
         self.check(url)?;
         let pinned = self.resolve_pinned(url, deadline).await?;
 
+        let etag = etag.and_then(|tag| reqwest::header::HeaderValue::from_str(tag).ok());
         let client = self.build_pinned_client(url, pinned, etag.is_some(), redirects)?;
 
         // The request spends only the budget left after the lookup; an

@@ -296,8 +296,22 @@ pub fn run_add(
     fixture_dir: Option<&std::path::Path>,
     record_to: Option<&std::path::Path>,
 ) -> Result<serde_json::Value, Error> {
-    run_add_inner(config, source, version, kind, fixture_dir, record_to, false)
-        .map_err(AddFailure::into_error)
+    run_add_inner(
+        config,
+        source,
+        version,
+        kind,
+        fixture_dir,
+        record_to,
+        AddMode::Add,
+    )
+    .map_err(AddFailure::into_error)
+}
+
+#[derive(Clone, Copy)]
+enum AddMode<'a> {
+    Add,
+    Sync { expected_name: &'a str },
 }
 
 #[derive(Debug)]
@@ -362,6 +376,69 @@ impl From<Error> for AddFailure {
     }
 }
 
+fn ensure_expected_name(expected: Option<&str>, actual: &str) -> Result<(), AddFailure> {
+    if let Some(expected) = expected
+        && actual != expected
+    {
+        return Err(Error::ConfigInvalid {
+            key_path: format!("sources.{actual}.url"),
+            reason: format!("resolved source `{actual}` does not match requested `{expected}`"),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn resolve_git_pin<'a>(
+    config: &Config,
+    name: &str,
+    kind: Option<&str>,
+    version: Option<&'a str>,
+    record_to: Option<&std::path::Path>,
+) -> Result<Option<&'a str>, AddFailure> {
+    let effective_kind = kind
+        .or_else(|| {
+            config
+                .sources
+                .get(name)
+                .and_then(|entry| entry.kind.as_deref())
+        })
+        .unwrap_or("llms_txt");
+
+    // The config entry's kind is a free-form string the CLI edge never
+    // validates, so an unknown kind would silently run the llms.txt
+    // adapter over that URL and publish wrong content.
+    if !matches!(effective_kind, "llms_txt" | "git") {
+        return Err(Error::Usage(format!(
+            "source kind {effective_kind} is not supported yet; this slice ingests llms_txt and git sources only"
+        ))
+        .into());
+    }
+
+    if effective_kind != "git" {
+        return Ok(None);
+    }
+
+    // `--record-to` records the llms.txt fetch path only; a silent
+    // drop would run the networked clone with no recording. (`--fixture`
+    // applies: it replays a git source's committed fixture directory,
+    // docs/implementation/07 §Git adapter, fixture replay.)
+    if record_to.is_some() {
+        return Err(Error::Usage(
+            "--record-to records HTTP responses and does not apply to git sources".to_owned(),
+        )
+        .into());
+    }
+    // The pin must be explicit: there is no "latest" tag to resolve.
+    let Some(pin) = version else {
+        return Err(Error::Usage(
+            "git sources require --version (a tag or a commit SHA)".to_owned(),
+        )
+        .into());
+    };
+    Ok(Some(pin))
+}
+
 fn run_add_inner(
     config: &Config,
     source: &str,
@@ -369,8 +446,13 @@ fn run_add_inner(
     kind: Option<&str>,
     fixture_dir: Option<&std::path::Path>,
     record_to: Option<&std::path::Path>,
-    sync: bool,
+    mode: AddMode<'_>,
 ) -> Result<serde_json::Value, AddFailure> {
+    let sync = matches!(mode, AddMode::Sync { .. });
+    let expected_name = match mode {
+        AddMode::Add => None,
+        AddMode::Sync { expected_name } => Some(expected_name),
+    };
     // The replay set and the recorder are opposites — one reads recorded
     // responses, the other writes them — so carrying both is a broken
     // invocation, refused before anything else runs.
@@ -391,48 +473,10 @@ fn run_add_inner(
     let Some(name) = registry_name(config, &index_url)? else {
         return Err(AddFailure::from_gate(pending_review_refusal(&index_url)));
     };
+    ensure_expected_name(expected_name, &name)?;
 
     // 2. The effective kind. `--kind` wins, then the config entry.
-    let effective_kind = kind
-        .or_else(|| {
-            config
-                .sources
-                .get(&name)
-                .and_then(|entry| entry.kind.as_deref())
-        })
-        .unwrap_or("llms_txt");
-
-    // The config entry's kind is a free-form string the CLI edge never
-    // validates, so an unknown kind would silently run the llms.txt
-    // adapter over that URL and publish wrong content.
-    if !matches!(effective_kind, "llms_txt" | "git") {
-        return Err(Error::Usage(format!(
-            "source kind {effective_kind} is not supported yet; this slice ingests llms_txt and git sources only"
-        )).into());
-    }
-
-    let git_pin = if effective_kind == "git" {
-        // `--record-to` records the llms.txt fetch path only; a silent
-        // drop would run the networked clone with no recording. (`--fixture`
-        // applies: it replays a git source's committed fixture directory,
-        // docs/implementation/07 §Git adapter, fixture replay.)
-        if record_to.is_some() {
-            return Err(Error::Usage(
-                "--record-to records HTTP responses and does not apply to git sources".to_owned(),
-            )
-            .into());
-        }
-        // The pin must be explicit: there is no "latest" tag to resolve.
-        let Some(pin) = version else {
-            return Err(Error::Usage(
-                "git sources require --version (a tag or a commit SHA)".to_owned(),
-            )
-            .into());
-        };
-        Some(pin)
-    } else {
-        None
-    };
+    let git_pin = resolve_git_pin(config, &name, kind, version, record_to)?;
 
     let store = wiring::open_store(config, false)?;
     let grant = match gate_fetch(&store, config, &index_url) {
@@ -442,6 +486,7 @@ fn run_add_inner(
             return Err(AddFailure::from_gate(error));
         }
     };
+    ensure_expected_name(expected_name, &grant.name)?;
     ensure_embeddings_runtime(config)?;
 
     if let Some(pin) = git_pin {
@@ -669,6 +714,7 @@ pub fn run_sync(
     {
         return Err(Error::Usage(format!("unknown source `{name}`")));
     }
+    config.validate_sources()?;
     let store = wiring::open_store(config, false)?;
     let corpus = store
         .list_corpus()
@@ -739,7 +785,7 @@ fn sync_source(
         .corpus
         .iter()
         .filter(|entry| {
-            entry.library.eq_ignore_ascii_case(name)
+            entry.library == name
                 && source.kind.as_deref().is_none_or(|kind| entry.kind == kind)
                 && entry.origin_url == url.as_str()
         })
@@ -774,7 +820,9 @@ fn sync_new_source(
         Some(kind),
         inputs.fixture,
         None,
-        true,
+        AddMode::Sync {
+            expected_name: name,
+        },
     )?;
     Ok(SyncEntry {
         library: name.to_owned(),
@@ -803,7 +851,9 @@ fn sync_indexed_source(
             Some(&entry.kind),
             inputs.fixture,
             None,
-            true,
+            AddMode::Sync {
+                expected_name: name,
+            },
         )?)
     } else {
         None
@@ -1802,5 +1852,67 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn named_sync_with_duplicate_urls_refuses_without_publishing_under_other_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("docs.db");
+        let mut config = config_with_acme();
+        config.index.path = db.clone();
+        let acme = config.sources.remove("acme").unwrap();
+        config.sources.insert("alpha".to_owned(), acme.clone());
+        config.sources.insert("beta".to_owned(), acme);
+
+        let err = super::run_sync(&config, Some("beta"), None).unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref key_path, ref reason } if key_path == "sources.beta.url" && reason.contains("sources.alpha.url")),
+            "unexpected error: {err:?}"
+        );
+        assert!(!db.exists(), "duplicate URL refusal should not open DB");
+    }
+
+    #[test]
+    fn named_sync_matches_exact_case_variant_source_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("docs.db");
+        let store = devdocs_store::Store::open(&db).unwrap();
+        store.migrate().unwrap();
+        drop(store);
+
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        raw.execute(
+            "INSERT INTO sources(library, version, kind, origin_url, license_status, fetched_at, active) \
+             VALUES ('acme', 'v1.0.0', 'git', 'https://docs.acme.test/repo.git', 'approved_index', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 1)",
+            [],
+        )
+        .unwrap();
+
+        let mut config = config_with_acme();
+        config.index.path = db;
+        let mut entry = config.sources.remove("acme").unwrap();
+        entry.kind = Some("git".to_owned());
+        entry.url = Some("https://docs.acme.test/repo.git".to_owned());
+        config.sources.insert("Acme".to_owned(), entry);
+
+        // User-facing selection is case-insensitive (`acme` selects `[sources.Acme]`),
+        // but internal corpus matching is exact (`Acme` != `acme`).
+        let err = super::run_sync(&config, Some("acme"), None).unwrap_err();
+        assert!(
+            matches!(err, Error::Usage(ref msg) if msg.contains("source `Acme` has no indexed git pin")),
+            "unexpected error: {err:?}"
+        );
+
+        raw.execute(
+            "INSERT INTO sources(library, version, kind, origin_url, license_status, fetched_at, active) \
+             VALUES ('Acme', 'v1.0.0', 'git', 'https://docs.acme.test/repo.git', 'approved_index', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 1)",
+            [],
+        )
+        .unwrap();
+
+        let report = super::run_sync(&config, Some("acme"), None).unwrap();
+        assert_eq!(report.results.len(), 1);
+        assert_eq!(report.results[0].library, "Acme");
+        assert_eq!(report.results[0].status, "current");
     }
 }

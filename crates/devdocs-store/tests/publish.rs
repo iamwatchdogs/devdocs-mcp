@@ -993,12 +993,14 @@ fn publish_keeps_the_stored_status_while_it_is_non_terminal() {
 
     // A stale record at the snippet stage republishes over the
     // non-terminal index-stage stored state; the stored status survives.
-    rig.store
-        .publish_generation(
+    let published = rig
+        .store
+        .publish_generation_reporting_license(
             &source(LicenseStatus::ApprovedSnippet),
             &[chunk(0, None, "the republished generation.")],
         )
         .unwrap();
+    assert_eq!(published, LicenseStatus::ApprovedIndex);
     let (status, active): (String, i64) = rig
         .conn
         .query_row(
@@ -1136,6 +1138,40 @@ fn publish_proceeds_and_the_stored_statuses_persist() {
     );
 }
 
+#[test]
+fn case_distinct_target_uses_library_floor_and_reports_inserted_status() {
+    let rig = rig();
+    let mut higher = source(LicenseStatus::ApprovedEmbed);
+    higher.library = "NEXT.JS".to_owned();
+    rig.store.publish_generation(&higher, &[]).unwrap();
+    let mut lower = source(LicenseStatus::ApprovedIndex);
+    lower.version = "older".to_owned();
+    rig.store.publish_generation(&lower, &[]).unwrap();
+    // Set the floor after inserting both versions, as approval is library-wide.
+    rig.conn
+        .execute(
+            "UPDATE sources SET license_status = 'approved_index' WHERE version = 'older'",
+            [],
+        )
+        .unwrap();
+
+    let incoming = source(LicenseStatus::ApprovedEmbed);
+    let status = rig
+        .store
+        .publish_generation_reporting_license(&incoming, &[])
+        .unwrap();
+    assert_eq!(status, LicenseStatus::ApprovedIndex);
+    let actual: String = rig
+        .conn
+        .query_row(
+            "SELECT license_status FROM sources WHERE library = ?1 AND version = ?2",
+            [&incoming.library, &incoming.version],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(actual, "approved_index");
+}
+
 /// The operator advances the library while a new version's fetch is in
 /// flight: the in-flight record still carries the gate-time index
 /// snapshot, but the new row lands at the library's advanced floor —
@@ -1162,9 +1198,11 @@ fn a_new_version_lands_at_the_library_floor_after_a_mid_fetch_advance() {
     let mut fresh = source(LicenseStatus::ApprovedIndex);
     fresh.version = "17.0.0".to_owned();
     fresh.origin_url = Url::parse("https://example.test/next/llms-17.txt").unwrap();
-    rig.store
-        .publish_generation(&fresh, &[chunk(0, None, "the v17 generation.")])
+    let published = rig
+        .store
+        .publish_generation_reporting_license(&fresh, &[chunk(0, None, "the v17 generation.")])
         .unwrap();
+    assert_eq!(published, LicenseStatus::ApprovedEmbed);
 
     let status: String = rig
         .conn
@@ -1897,4 +1935,341 @@ fn root_validators_are_isolated_for_sources_with_distinct_queries() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(keys, ["root", "root"]);
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn embeddings_round_trip_and_replace_atomically() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedEmbed);
+    let vectors = [QuantizedVector::from_f32(&[3.0, -4.0, 0.0]).unwrap()];
+    rig.store
+        .publish_generation_with_embeddings(&src, &[chunk(0, None, "old")], &vectors, "model-v1")
+        .unwrap();
+    let (blob, dims): (Vec<u8>, i64) = rig
+        .conn
+        .query_row("SELECT vec, dims FROM chunks_vec", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(dims, 3);
+    assert_eq!(blob, [vec![0b101], 5.0_f32.to_le_bytes().to_vec()].concat());
+    let mut other = src.clone();
+    other.version = "2".to_owned();
+    rig.store
+        .publish_generation_with_embeddings(
+            &other,
+            &[chunk(0, None, "other")],
+            &vectors,
+            "model-v1",
+        )
+        .unwrap();
+    assert!(
+        rig.store
+            .publish_generation_with_embeddings(
+                &src,
+                &[chunk(0, None, "new")],
+                &vectors,
+                "model-v2"
+            )
+            .is_err()
+    );
+    let text: String = rig
+        .conn
+        .query_row(
+            "SELECT text FROM chunks JOIN sources USING(source_id) WHERE version = '16.2.9'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(text.contains("old"));
+    let count: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn embeddings_require_valid_vectors_and_license() {
+    use devdocs_store::{QuantizedVector, StoreError};
+    assert!(QuantizedVector::from_f32(&[f32::NAN]).is_err());
+    assert!(QuantizedVector::from_f32(&[f32::INFINITY]).is_err());
+    assert!(QuantizedVector::from_f32(&[f32::MAX, f32::MAX]).is_err());
+    assert!(QuantizedVector::from_f32(&[]).is_err());
+    let rig = rig();
+    let vector = QuantizedVector::from_f32(&[1.0]).unwrap();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let chunks = [chunk(0, None, "old")];
+    assert!(matches!(
+        rig.store
+            .publish_generation_with_embeddings(&src, &chunks, &[vector], "model-v1"),
+        Err(StoreError::EmbeddingsNotApproved { .. })
+    ));
+    let count: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn vectors_follow_the_exact_source_key_when_library_names_differ_in_case() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let lower = source(LicenseStatus::ApprovedEmbed);
+    let mut upper = lower.clone();
+    upper.library = "NEXT.JS".to_owned();
+    let first = QuantizedVector::from_f32(&[1.0]).unwrap();
+    let second = QuantizedVector::from_f32(&[-2.0]).unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &lower,
+            &[chunk(0, None, "lower")],
+            &[first],
+            "model-v1",
+        )
+        .unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &upper,
+            &[chunk(0, None, "upper")],
+            &[second],
+            "model-v1",
+        )
+        .unwrap();
+    let blobs: Vec<(String, Vec<u8>)> = rig.conn.prepare("SELECT s.library, v.vec FROM sources s JOIN chunks c USING(source_id) JOIN chunks_vec v USING(chunk_id) ORDER BY s.library").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(
+        blobs[0],
+        (
+            "NEXT.JS".to_owned(),
+            [vec![0], 2.0_f32.to_le_bytes().to_vec()].concat()
+        )
+    );
+    assert_eq!(
+        blobs[1],
+        (
+            "next.js".to_owned(),
+            [vec![1], 1.0_f32.to_le_bytes().to_vec()].concat()
+        )
+    );
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn a_zero_vector_has_a_zero_norm() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let vector = QuantizedVector::from_f32(&[0.0, -0.0]).unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &source(LicenseStatus::ApprovedEmbed),
+            &[chunk(0, None, "zero")],
+            &[vector],
+            "model-v1",
+        )
+        .unwrap();
+    let blob: Vec<u8> = rig
+        .conn
+        .query_row("SELECT vec FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(blob, [vec![0b11], 0.0_f32.to_le_bytes().to_vec()].concat());
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn stale_embed_approval_cannot_override_stored_index_only_grant() {
+    use devdocs_store::{QuantizedVector, StoreError};
+    let rig = rig();
+    let stored = source(LicenseStatus::ApprovedIndex);
+    rig.store
+        .publish_generation(&stored, &[chunk(0, None, "old")])
+        .unwrap();
+    let stale = source(LicenseStatus::ApprovedEmbed);
+    let vector = QuantizedVector::from_f32(&[1.0]).unwrap();
+    let error = rig
+        .store
+        .publish_generation_with_embeddings(&stale, &[chunk(0, None, "new")], &[vector], "model-v1")
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        StoreError::EmbeddingsNotApproved {
+            status: LicenseStatus::ApprovedIndex
+        }
+    ));
+    let text: String = rig
+        .conn
+        .query_row("SELECT text FROM chunks", [], |row| row.get(0))
+        .unwrap();
+    assert!(text.contains("old"));
+    let vectors: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(vectors, 0);
+}
+
+#[cfg(feature = "embeddings")]
+fn expiry_after_sweep() -> Rig {
+    let rig = rig();
+    let target = source(LicenseStatus::ApprovedEmbed);
+    rig.store
+        .publish_generation(&target, &[chunk(0, None, "old")])
+        .unwrap();
+    let sibling = SourceRecord {
+        library: "NEXT.JS".to_owned(),
+        version: "15.0.0".to_owned(),
+        ..target.clone()
+    };
+    rig.store.publish_generation(&sibling, &[]).unwrap();
+    let other = SourceRecord {
+        library: "other".to_owned(),
+        ..target
+    };
+    rig.store.publish_generation(&other, &[]).unwrap();
+    // Make the target due after the initial sweep has collected its rows.
+    rig.conn
+        .execute_batch(
+            "UPDATE sources SET license_expires_at = '2000-01-01' WHERE library = 'other';
+             CREATE TRIGGER lapse_target AFTER UPDATE OF license_status ON sources
+             WHEN NEW.library = 'other' AND NEW.license_status = 'expired'
+             BEGIN
+                 UPDATE sources SET license_expires_at = '2000-01-01' WHERE library = 'next.js';
+             END;",
+        )
+        .unwrap();
+    rig
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn expiry_after_the_sweep_withdraws_the_library_before_refusing_embeddings() {
+    let rig = expiry_after_sweep();
+    let target = source(LicenseStatus::ApprovedEmbed);
+    let error = rig
+        .store
+        .publish_generation_with_embeddings(&target, &[], &[], "model-v1")
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        devdocs_store::StoreError::EmbeddingsNotApproved {
+            status: LicenseStatus::Expired
+        }
+    ));
+    assert_eq!(gate_snapshot(&rig.conn), ("expired".to_owned(), 0, 1, 2));
+    let sibling: (String, bool) = rig
+        .conn
+        .query_row(
+            "SELECT license_status, active FROM sources WHERE library = 'NEXT.JS'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(sibling, ("approved_embed".to_owned(), false));
+    let audits: i64 = rig
+        .conn
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key LIKE 'audit:%'
+             AND value LIKE '%, next.js, approved_embed, expired, auto:expiry)'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 1);
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn empty_embedding_refresh_removes_previous_chunks_and_vectors() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let record = source(LicenseStatus::ApprovedEmbed);
+    let vector = QuantizedVector::from_f32(&[1.0]).unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &record,
+            &[chunk(0, None, "old")],
+            &[vector],
+            "model-v1",
+        )
+        .unwrap();
+    rig.store
+        .publish_generation_with_embeddings(&record, &[], &[], "model-v1")
+        .unwrap();
+    let chunks: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks", [], |row| row.get(0))
+        .unwrap();
+    let vectors: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!((chunks, vectors), (0, 0));
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn publish_without_embeddings_replaces_existing_vectors() {
+    use devdocs_store::QuantizedVector;
+    let rig = rig();
+    let record = source(LicenseStatus::ApprovedEmbed);
+    let vector = QuantizedVector::from_f32(&[1.0]).unwrap();
+    rig.store
+        .publish_generation_with_embeddings(
+            &record,
+            &[chunk(0, None, "old")],
+            &[vector],
+            "model-v1",
+        )
+        .unwrap();
+    rig.store
+        .publish_generation(&record, &[chunk(0, None, "new")])
+        .unwrap();
+    let vectors: i64 = rig
+        .conn
+        .query_row("SELECT count(*) FROM chunks_vec", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(vectors, 0);
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn embedding_license_check_withdraws_all_versions_only_for_terminal_states() {
+    let rig = rig();
+    let first = source(LicenseStatus::ApprovedIndex);
+    let mut second = first.clone();
+    second.version = "15.0.0".to_owned();
+    for record in [&first, &second] {
+        rig.store.publish_generation(record, &[]).unwrap();
+    }
+
+    let before = gate_snapshot(&rig.conn);
+    assert_eq!(
+        rig.store.embedding_license_states("NEXT.JS").unwrap(),
+        vec![LicenseStatus::ApprovedIndex]
+    );
+    assert_eq!(gate_snapshot(&rig.conn), before);
+    assert_eq!(rig.store.library_versions("next.js").unwrap().len(), 2);
+
+    rig.store
+        .transition_license("next.js", LicenseStatus::Denied, "op", Some("robots"), None)
+        .unwrap();
+    assert_eq!(rig.store.library_versions("next.js").unwrap().len(), 2);
+    let audit_before = audit_count(&rig.conn);
+    assert_eq!(
+        rig.store.embedding_license_states("NEXT.JS").unwrap(),
+        vec![LicenseStatus::Denied]
+    );
+    assert_eq!(
+        rig.store.library_versions("next.js").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(audit_count(&rig.conn), audit_before);
+    assert_eq!(
+        rig.store.license_states("next.js").unwrap(),
+        vec![LicenseStatus::Denied]
+    );
 }

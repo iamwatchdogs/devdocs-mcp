@@ -28,6 +28,7 @@ fmt-check:
 # lockfile, not whatever cargo would resolve today.
 lint:
     cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy -p devdocs-ingest -p devdocs-store --all-targets --features embeddings --locked -- -D warnings
 
 # Lint and apply machine-applicable fixes.
 lint-fix:
@@ -51,6 +52,10 @@ test-doc:
 # runs them; see docs/implementation/04 §Ignored and slow tests.
 test-slow:
     cargo test --workspace --all-targets --locked -- --ignored
+    @if [ "${HF_HOME+x}" != x ] && [ "${FASTEMBED_CACHE_DIR+x}" != x ]; then \
+        export FASTEMBED_CACHE_DIR="{{justfile_directory()}}/.fastembed_cache"; \
+    fi; \
+    cargo test -p devdocs-ingest --features embeddings --lib --locked real_model_produces_a_quantized_vector -- --ignored
 
 # Build API docs. Warnings are errors.
 docs:
@@ -231,10 +236,11 @@ coverage-gate:
 
 # Check the workspace against the MSRV toolchain.
 msrv:
-    @if rustup toolchain list | grep -q '^1\.90'; then \
-        cargo +1.90.0 check --workspace --all-targets --locked; \
+    @if rustup toolchain list | grep -q '^1\.100'; then \
+        cargo +1.100.1 check --workspace --all-targets --locked && \
+        cargo +1.100.1 check --locked -p devdocs --no-default-features --features embeddings --all-targets; \
     else \
-        echo "MSRV toolchain 1.90.0 missing: rustup toolchain install 1.90.0"; \
+        echo "MSRV toolchain 1.100.1 missing: rustup toolchain install 1.100.1"; \
         exit 1; \
     fi
 
@@ -245,8 +251,12 @@ features:
     cargo build --locked -p devdocs --no-default-features
     cargo build --locked -p devdocs --no-default-features --features exact-tokens
     cargo build --locked -p devdocs --no-default-features --features embeddings
+    cargo nextest run --profile ci -p devdocs-ingest -p devdocs-store --features embeddings --locked
     cargo check --locked -p devdocs-ingest --no-default-features
     cargo check --locked -p devdocs-ingest --features symbols
+    cargo clippy --locked -p devdocs --no-default-features --features embeddings --all-targets -- -D warnings
+    RUSTDOCFLAGS="-D warnings" cargo doc -p devdocs-store --features embeddings --no-deps --locked
+    cargo nextest run --profile ci --locked -p devdocs-store -p devdocs --features embeddings --no-tests=pass
 
 # Unsets every inherited DEVDOCS_* variable except DEVDOCS_HOME. The config
 # loader applies env values after --config (flags > env > project), so an

@@ -81,8 +81,9 @@ fn fresh_database_reaches_the_latest_version_with_all_objects() {
             (6, "0006_chunk_extractor".to_owned()),
             (7, "0007_session_hashes".to_owned()),
             (8, "0008_search_revision".to_owned()),
-            (9, "0009_sync".to_owned()),
-            (10, "0010_root_etag".to_owned()),
+            (9, "0009_chunks_vec".to_owned()),
+            (10, "0010_sync".to_owned()),
+            (11, "0011_root_etag".to_owned()),
         ]
     );
 
@@ -100,7 +101,10 @@ fn fresh_database_reaches_the_latest_version_with_all_objects() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
+
+    assert!(column_exists(&conn, "chunks_vec", "vec"));
+    assert!(column_exists(&conn, "chunks_vec", "dims"));
 
     // The page-url column exists on chunks.
     assert!(
@@ -153,7 +157,7 @@ fn re_migrating_an_up_to_date_database_applies_nothing() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
     let created_after: String = conn
         .query_row(
             "SELECT value FROM meta WHERE key = 'schema_created_at'",
@@ -164,11 +168,11 @@ fn re_migrating_an_up_to_date_database_applies_nothing() {
     assert_eq!(created_after, created_at, "schema 0001 must not re-run");
 }
 
-fn seed_version_nine_validators(conn: &Connection) {
+fn seed_version_ten_validators(conn: &Connection) {
     conn.execute_batch(
         "DROP TABLE sync_etags;
          CREATE TABLE sync_etags (source_id INTEGER NOT NULL REFERENCES sync_state(source_id) ON DELETE CASCADE, url TEXT NOT NULL, etag TEXT NOT NULL, PRIMARY KEY(source_id, url));
-         PRAGMA user_version = 9;",
+         PRAGMA user_version = 10;",
     ).unwrap();
     for (number, query) in [(1, "private-value-one"), (2, "private-value-two")] {
         let url = format!("https://docs.test/llms.txt?key={query}");
@@ -191,10 +195,10 @@ fn migration_keeps_only_each_sources_root_validator() {
     let dir = tempfile::tempdir().unwrap();
     let mut conn = Connection::open(dir.path().join("docs.db")).unwrap();
     migrate(&mut conn).unwrap();
-    seed_version_nine_validators(&conn);
+    seed_version_ten_validators(&conn);
     let applied = migrate(&mut conn).unwrap();
     assert_eq!(applied.len(), 1);
-    assert_eq!(applied[0].version, 10);
+    assert_eq!(applied[0].version, 11);
     let unsafe_keys: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sync_etags WHERE url <> 'root'",
@@ -228,4 +232,65 @@ fn migration_keeps_only_each_sources_root_validator() {
         rows,
         vec![(1, "root-1".to_owned()), (2, "root-2".to_owned())]
     );
+}
+
+#[test]
+fn early_sync_databases_gain_vector_storage_without_losing_validators() {
+    for version in [9, 10] {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        seed_version_ten_validators(&conn);
+        if version == 10 {
+            migrate(&mut conn).unwrap();
+        }
+        conn.execute_batch("DROP TABLE chunks_vec").unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+
+        migrate(&mut conn).unwrap();
+        assert!(column_exists(&conn, "chunks_vec", "vec"));
+        let validators: i64 = conn.query_row(
+            "SELECT count(*) FROM sync_etags WHERE url = 'root' AND etag = 'root-' || source_id",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(validators, 2);
+        assert_eq!(
+            migrate(&mut conn).unwrap(),
+            Vec::<devdocs_store::AppliedMigration>::new()
+        );
+    }
+}
+
+/// Measures SQLite pages used by 100,000 vectors in the shipped schema.
+#[test]
+fn one_hundred_thousand_vectors_fit_in_low_tens_of_megabytes() {
+    const COUNT: i64 = 100_000;
+    const DIMENSIONS: i64 = 384;
+    const BLOB_BYTES: usize = 384 / 8 + 4;
+    const MAX_BYTES: i64 = 20 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = Connection::open(dir.path().join("vectors.db")).unwrap();
+    migrate(&mut conn).unwrap();
+    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    let tx = conn.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO chunks_vec(chunk_id, vec, dims) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        let blob = vec![0_u8; BLOB_BYTES];
+        for id in 1..=COUNT {
+            insert
+                .execute(rusqlite::params![id, blob, DIMENSIONS])
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    let pages: i64 = conn
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    let page_bytes: i64 = conn
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .unwrap();
+    let bytes = pages * page_bytes;
+    println!("100,000 vector rows and schema: {bytes} bytes");
+    assert!(bytes <= MAX_BYTES, "100,000 vectors use {bytes} bytes");
 }

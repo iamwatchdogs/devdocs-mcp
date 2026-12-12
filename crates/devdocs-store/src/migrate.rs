@@ -96,19 +96,28 @@ const MIGRATIONS: &[EmbeddedMigration] = &[
     },
     EmbeddedMigration {
         version: 9,
-        name: "0009_sync",
+        name: "0009_chunks_vec",
         sql: include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/migrations/0009_sync.sql"
+            "/migrations/0009_chunks_vec.sql"
         )),
         destructive: false,
     },
     EmbeddedMigration {
         version: 10,
-        name: "0010_root_etag",
+        name: "0010_sync",
         sql: include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/migrations/0010_root_etag.sql"
+            "/migrations/0010_sync.sql"
+        )),
+        destructive: false,
+    },
+    EmbeddedMigration {
+        version: 11,
+        name: "0011_root_etag",
+        sql: include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/migrations/0011_root_etag.sql"
         )),
         destructive: false,
     },
@@ -205,8 +214,25 @@ fn apply_one(
             version: migration.version,
         });
     }
+    // Early sync builds shipped the sync schema before chunks_vec occupied
+    // version 9. Under the writer lock, fill only the missing vector table.
+    let sql = if matches!(migration.name, "0010_sync" | "0011_root_etag")
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sources') WHERE name = 'generation')
+             AND (SELECT count(*) FROM sqlite_schema WHERE type = 'table'
+                  AND name IN ('sync_state', 'sync_etags', 'library_activity')) = 3
+             AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'chunks_vec')
+             AND (SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'
+                  AND name IN ('sync_etags_root_insert', 'sync_etags_root_update')) = ?1",
+            [if migration.name == "0010_sync" { 0 } else { 2 }],
+            |row| row.get::<_, bool>(0),
+        )? {
+        include_str!("../migrations/0009_chunks_vec.sql")
+    } else {
+        migration.sql
+    };
     let result = tx
-        .execute_batch(migration.sql)
+        .execute_batch(sql)
         .and_then(|()| tx.pragma_update(None, "user_version", i64::from(migration.version)));
     if let Err(source) = result {
         // Dropping `tx` rolls back; the DDL and the version bump vanish
@@ -345,7 +371,7 @@ mod tests {
         assert_eq!(applied.len(), 1);
     }
 
-    /// The shipped run ends at `user_version` 10, adds the `chunks.page_url`
+    /// The shipped run ends at `user_version` 11, adds the `chunks.page_url`
     /// column, the quarantine flags, and the chunk extractor, and
     /// re-running on the migrated database applies nothing.
     #[test]
@@ -359,7 +385,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
 
         let page_url: i64 = conn
             .query_row(

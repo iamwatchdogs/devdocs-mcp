@@ -92,3 +92,13 @@ fn attribute_results_keeps_fills_and_skips_attributions() {
     );
     assert_eq!(envelope.results[2].attribution, None);
 }
+
+/// A store embeddings runtime error maps to `UPSTREAM_ERROR` with exit code 3.
+#[test]
+fn map_store_error_maps_embeddings_runtime_to_upstream_exit_3() {
+    let store_err = devdocs_store::StoreError::embeddings_runtime("missing runtime library");
+    let mapped = wiring::map_store_error(&store_err);
+    assert_eq!(mapped.exit_code(), 3);
+    assert_eq!(mapped.code(), "UPSTREAM_ERROR");
+    assert!(mapped.to_string().contains("missing runtime library"));
+}

@@ -3,7 +3,7 @@ type: guide
 title: Security Implementation
 description: The mapping from the research threat model to concrete controls in code, the fetch-guard invariants and tests, injection-filter operations, storage controls, and the security checklist.
 tags: [devdocs, security, ssrf, injection, licensing]
-timestamp: 2026-12-05T08:24:08Z
+timestamp: 2026-12-12T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -71,7 +71,11 @@ The filter flags. It does not silently rewrite (research: security-licensing.md 
 - The same pass runs over output rendering as a second gate.
 - The pass iterates resolve-and-rewrite to a fixed point: a replacement can shift surviving text into a later candidate's context window, and the context-gated AWS rule can chain marker-to-marker. When the gated passes still change the text at the iteration bound — they did not converge — the pass fails closed: context-free passes repeat, taking every remaining candidate, to their own fixed point. Over-redaction costs a manual review; a surviving secret costs a poisoned context (recall-first above).
 - Logs carry provenance, not user queries (research: security-licensing.md §2 item 8). `--verbose` prints queries locally. Nothing leaves the machine in v1 because there is no telemetry.
-- `sync_etags` stores a fixed root key per source instead of a requested URL. Source and page URLs can still retain credentials in query strings, and URLs can appear in errors, logs, output, and fixtures. Do not put credentials in URLs until [#113](https://github.com/iamwatchdogs/devdocs-mcp/issues/113) is resolved. Migration `0010` removes URL keys from live rows with SQLite secure deletion enabled; it cannot erase old WAL files, snapshots, or backups, and other tables may retain the same URLs. Treat credentials in existing stores and backups as exposed.
+- `sync_etags` stores a fixed root key per source instead of a requested URL. Source and page URLs can still retain credentials in query strings, and URLs can appear in errors, logs, output, and fixtures. Do not put credentials in URLs until [#113](https://github.com/iamwatchdogs/devdocs-mcp/issues/113) is resolved. Migration `0011` removes URL keys from live rows with SQLite secure deletion enabled; it cannot erase old WAL files, snapshots, or backups, and other tables may retain the same URLs. Treat credentials in existing stores and backups as exposed.
+
+## ONNX Runtime trust boundary
+
+Embedding support loads native code from the absolute path in `ORT_DYLIB_PATH`. The operator must select a trusted library and protect it and its parent directories from untrusted writes. Automatic executable-sibling lookup is disabled because the executable path is not a reliable trust boundary. For elevated execution, the caller must also provide a trusted environment; accepting `ORT_DYLIB_PATH` from an untrusted caller can execute attacker-controlled code.
 
 ## Local storage controls
 

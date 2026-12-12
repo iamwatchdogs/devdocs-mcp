@@ -3,7 +3,7 @@ type: guide
 title: Implementation Plan
 description: The step-by-step build order for devdocs with concrete commands, module sketches, and function signatures, plus the risk register and the do-not-build list.
 tags: [devdocs, implementation, plan, risks]
-timestamp: 2026-12-01T03:46:27Z
+timestamp: 2026-12-11T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -182,6 +182,8 @@ The ticket set splits the milestone: M11a (#16) owns steps 1 and 2, M11b (#19) o
 ## M12 — Embeddings optional (5 days)
 
 The ticket set splits the milestone: M12a (#17) owns step 1, M12b (#20) owns steps 2 and 3, and the sync ticket (#21) owns step 4.
+
+Issue `#106` delivered `devdocs-store::ort_runtime`, the `fastembed` `7.8.0` and `ort` `=2.0.0-rc.15` pins, and `-embeddings` release archives. It also added CLI and MCP startup checks ahead of `#17`. Issue `#17` adds the vector schema (`0009_chunks_vec.sql`) and ingest embeddings in step 1. Query-side vector search, hybrid scoring, and the hybrid gate remain in steps 2 and 3.
 
 1. Feature `embeddings`: fastembed with bge-small-en-v1.5. Embed at ingest. Store binary-quantized blobs ([06](06-data-model.md)).
 2. Query-side embedding and the vector rung. RRF fusion live with k = 60.

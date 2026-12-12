@@ -74,6 +74,23 @@ pub fn run_search(
     )
 }
 
+/// Initializes the ONNX Runtime environment when compiled with `embeddings`
+/// and `config.index.embeddings` is enabled.
+///
+/// # Errors
+/// [`Error::Upstream`] (`UPSTREAM_ERROR`, exit 3) if the ONNX Runtime shared
+/// library is missing or fails to initialize.
+#[cfg_attr(not(feature = "embeddings"), allow(clippy::unnecessary_wraps))]
+pub(crate) fn ensure_embeddings_runtime(config: &Config) -> Result<(), Error> {
+    #[cfg(feature = "embeddings")]
+    if config.index.embeddings {
+        let _ = devdocs_store::init_ort_environment().map_err(|e| wiring::map_store_error(&e))?;
+    }
+    #[cfg(not(feature = "embeddings"))]
+    let _ = config;
+    Ok(())
+}
+
 /// Runs a search with the session recording policy for the output mode.
 ///
 /// # Errors
@@ -87,6 +104,7 @@ pub(crate) fn run_search_with_mode(
     cursor: Option<u64>,
     session: Option<(&str, bool)>,
 ) -> Result<ResultEnvelope, Error> {
+    ensure_embeddings_runtime(config)?;
     let store = wiring::open_store(config, false)?;
     let plan = devdocs_retrieve::Plan {
         limit: limit.unwrap_or(config.search.limit_default),
@@ -314,6 +332,13 @@ impl AddFailure {
                     detail: format!("source license status {status} prevents refresh"),
                 })
             }
+            #[cfg(feature = "embeddings")]
+            devdocs_ingest::IngestError::Store(
+                error @ StoreError::EmbeddingsNotApproved { .. },
+            ) if sync => Self::License(Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                detail: error.to_string(),
+            }),
             devdocs_ingest::IngestError::Store(
                 error @ StoreError::ConfiguredExpiryPassed { .. },
             ) if sync => Self::License(Error::Upstream {
@@ -386,7 +411,7 @@ fn run_add_inner(
         )).into());
     }
 
-    if effective_kind == "git" {
+    let git_pin = if effective_kind == "git" {
         // `--record-to` records the llms.txt fetch path only; a silent
         // drop would run the networked clone with no recording. (`--fixture`
         // applies: it replays a git source's committed fixture directory,
@@ -404,14 +429,22 @@ fn run_add_inner(
             )
             .into());
         };
-        let store = wiring::open_store(config, false)?;
-        let grant = match gate_fetch(&store, config, &index_url) {
-            Ok(grant) => grant,
-            Err(error) => {
-                withdraw_on_terminal_refusal(&store, config, &index_url)?;
-                return Err(AddFailure::from_gate(error));
-            }
-        };
+        Some(pin)
+    } else {
+        None
+    };
+
+    let store = wiring::open_store(config, false)?;
+    let grant = match gate_fetch(&store, config, &index_url) {
+        Ok(grant) => grant,
+        Err(error) => {
+            withdraw_on_terminal_refusal(&store, config, &index_url)?;
+            return Err(AddFailure::from_gate(error));
+        }
+    };
+    ensure_embeddings_runtime(config)?;
+
+    if let Some(pin) = git_pin {
         return run_add_git(
             config,
             &store,
@@ -422,15 +455,6 @@ fn run_add_inner(
             sync,
         );
     }
-
-    let store = wiring::open_store(config, false)?;
-    let grant = match gate_fetch(&store, config, &index_url) {
-        Ok(grant) => grant,
-        Err(error) => {
-            withdraw_on_terminal_refusal(&store, config, &index_url)?;
-            return Err(AddFailure::from_gate(error));
-        }
-    };
 
     // 3. The fixture set, when replaying.
     let fixture = fixture_dir
@@ -1270,6 +1294,7 @@ pub fn run_mcp(config: &Config, transport: &str) -> Result<(), Error> {
             "unsupported transport {transport}: only stdio is supported"
         )));
     }
+    ensure_embeddings_runtime(config)?;
     // The runtime is local to the command, the same shape the ingest
     // commands run their async work in: the rest of the CLI stays
     // synchronous, and no second runtime spawns inside the serve loop.
@@ -1324,6 +1349,11 @@ fn map_ingest_error(error: devdocs_ingest::IngestError) -> Error {
         E::Tokenizer { message } => Error::Upstream {
             code: UpstreamCode::UpstreamError,
             detail: format!("tokenizer: {message}"),
+        },
+        #[cfg(feature = "embeddings")]
+        E::Embedding(message) => Error::Upstream {
+            code: UpstreamCode::UpstreamError,
+            detail: format!("embeddings: {message}"),
         },
         E::TotalTimeout { seconds } => Error::Upstream {
             code: UpstreamCode::UpstreamError,
@@ -1407,6 +1437,19 @@ mod tests {
     use devdocs_model::config::{Config, SourceConfig};
     use devdocs_model::error::{Error, UpstreamCode};
     use url::Url;
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn embedding_errors_map_to_upstream_error() {
+        let error = devdocs_ingest::error::EmbeddingError::MissingModelFile {
+            name: "model.onnx".to_owned(),
+        };
+        let Error::Upstream { code, detail } = map_ingest_error(error.into()) else {
+            panic!("expected an upstream error");
+        };
+        assert_eq!(code, UpstreamCode::UpstreamError);
+        assert!(detail.contains("model.onnx"));
+    }
 
     /// A config with one registered acme entry, the shape the gate tests
     /// use.
@@ -1509,6 +1552,21 @@ mod tests {
         assert!(matches!(
             failure,
             AddFailure::Other(Error::Upstream {
+                code: UpstreamCode::FetchBlocked,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn sync_treats_late_embedding_refusals_as_license_errors() {
+        let error = IngestError::Store(devdocs_store::StoreError::EmbeddingsNotApproved {
+            status: devdocs_model::LicenseStatus::ApprovedIndex,
+        });
+        assert!(matches!(
+            super::AddFailure::from_ingest(error, true),
+            super::AddFailure::License(Error::Upstream {
                 code: UpstreamCode::FetchBlocked,
                 ..
             })

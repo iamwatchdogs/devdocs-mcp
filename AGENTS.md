@@ -19,7 +19,7 @@ This project is a local, read-only documentation MCP server for coding agents. I
 - Must search with `rg`; plain `grep` does not satisfy this.
 - Optional cargo tools (`nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `cargo-semver-checks`) are installed via `cargo binstall`.
 - `just test` and `just deny` hard-fail when nextest/cargo-deny are missing (with a binstall hint). CI installs the tools explicitly, so a missing tool there means the install step failed and fails the job loudly; there is no fallback.
-- The dev toolchain is pinned to 1.99.1, but code must compile on MSRV 1.90 (`just msrv`): no std APIs newer than 1.90.
+- Follow the toolchain and MSRV policy in `docs/implementation/03-code-quality-toolchain.md` (`just msrv`).
 
 ### Commands
 

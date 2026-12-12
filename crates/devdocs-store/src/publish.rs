@@ -1,7 +1,7 @@
 //! Atomic generation publish.
 //!
-//! Contract: docs/implementation/07 §Atomic publish. On any error the
-//! transaction rolls back and the previous generation stays queryable.
+//! Contract: docs/implementation/07 §Atomic publish. Terminal license
+//! refusals commit withdrawal. Other failures roll back the generation.
 
 use rusqlite::OptionalExtension;
 use rusqlite::TransactionBehavior;
@@ -69,9 +69,12 @@ pub struct Symbol {
     pub kind: String,
 }
 
+/// Required source generation when committing a publish.
 #[derive(Clone, Copy)]
-enum GenerationGuard {
+pub enum GenerationGuard {
+    /// Allow replacement of any generation.
     Any,
+    /// Require the observed generation, or absence for a new source.
     Exact(Option<i64>),
 }
 
@@ -132,7 +135,20 @@ impl Store {
         src: &devdocs_model::SourceRecord,
         chunks: &[NewChunk],
     ) -> Result<(), StoreError> {
-        self.publish_generation_inner(src, chunks, None, GenerationGuard::Any)
+        self.publish_generation_reporting_license(src, chunks)
+            .map(|_| ())
+    }
+
+    /// Publishes a generation and returns the target row's committed license state.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::publish_generation`].
+    pub fn publish_generation_reporting_license(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+    ) -> Result<devdocs_model::LicenseStatus, StoreError> {
+        self.publish_generation_inner(src, chunks, None, GenerationGuard::Any, None)
     }
 
     /// Publishes content and its sync metadata in one transaction.
@@ -142,7 +158,8 @@ impl Store {
         chunks: &[NewChunk],
         metadata: &crate::SyncMetadata,
     ) -> Result<(), StoreError> {
-        self.publish_generation_inner(src, chunks, Some(metadata), GenerationGuard::Any)
+        self.publish_generation_inner(src, chunks, Some(metadata), GenerationGuard::Any, None)
+            .map(|_| ())
     }
 
     /// Publishes only if the source generation has not changed since fetch began.
@@ -158,7 +175,92 @@ impl Store {
             chunks,
             Some(metadata),
             GenerationGuard::Exact(expected_generation),
+            None,
         )
+        .map(|_| ())
+    }
+
+    /// Publishes a generation with refresh metadata and returns its committed license.
+    pub fn publish_synced_generation(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+        metadata: &crate::SyncMetadata,
+        guard: GenerationGuard,
+    ) -> Result<devdocs_model::LicenseStatus, StoreError> {
+        self.publish_generation_inner(src, chunks, Some(metadata), guard, None)
+    }
+
+    /// Replaces a source's chunks and embeddings in one transaction.
+    #[cfg(feature = "embeddings")]
+    pub fn publish_generation_with_embeddings(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+        vectors: &[crate::QuantizedVector],
+        model: &str,
+    ) -> Result<(), StoreError> {
+        self.publish_generation_with_embeddings_reporting_license(src, chunks, vectors, model)
+            .map(|_| ())
+    }
+
+    /// Publishes chunks and vectors, returning the committed target license state.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::publish_generation_with_embeddings`].
+    #[cfg(feature = "embeddings")]
+    pub fn publish_generation_with_embeddings_reporting_license(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+        vectors: &[crate::QuantizedVector],
+        model: &str,
+    ) -> Result<devdocs_model::LicenseStatus, StoreError> {
+        self.publish_embeddings_with_sync(src, chunks, vectors, model, None)
+    }
+
+    /// Publishes vectors and optional refresh metadata in the same generation.
+    #[cfg(feature = "embeddings")]
+    pub fn publish_embeddings_with_sync(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+        vectors: &[crate::QuantizedVector],
+        model: &str,
+        sync: Option<(&crate::SyncMetadata, GenerationGuard)>,
+    ) -> Result<devdocs_model::LicenseStatus, StoreError> {
+        if model.trim().is_empty()
+            || vectors.len() != chunks.len()
+            || vectors.iter().any(|vector| vector.dims != vectors[0].dims)
+        {
+            return Err(StoreError::InvalidEmbeddings(
+                "model, count, or dimensions invalid",
+            ));
+        }
+        let (metadata, guard) = sync.map_or((None, GenerationGuard::Any), |(metadata, guard)| {
+            (Some(metadata), guard)
+        });
+        self.publish_generation_inner(src, chunks, metadata, guard, Some((vectors, model)))
+    }
+
+    /// Reads license states before embedding. If a state is terminal, it
+    /// atomically deactivates every source for the library before returning.
+    /// Nonterminal states do not change the store.
+    ///
+    /// # Errors
+    /// Returns a store error if the state cannot be read or withdrawn.
+    #[cfg(feature = "embeddings")]
+    pub fn embedding_license_states(
+        &self,
+        library: &str,
+    ) -> Result<Vec<devdocs_model::LicenseStatus>, StoreError> {
+        let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored = crate::license::read_license_states(&tx, library)?;
+        if deactivate_terminal(&tx, library, &stored)?.is_some() {
+            tx.commit().map_err(StoreError::Sql)?;
+        }
+        Ok(stored)
     }
 
     fn publish_generation_inner(
@@ -167,7 +269,13 @@ impl Store {
         chunks: &[NewChunk],
         metadata: Option<&crate::SyncMetadata>,
         expected_generation: GenerationGuard,
-    ) -> Result<(), StoreError> {
+        #[cfg(feature = "embeddings")] embeddings: Option<(&[crate::QuantizedVector], &str)>,
+        #[cfg(not(feature = "embeddings"))] _embeddings: Option<()>,
+    ) -> Result<devdocs_model::LicenseStatus, StoreError> {
+        #[cfg(feature = "embeddings")]
+        if embeddings.is_some() {
+            self.sweep_expired(&devdocs_model::now_rfc3339())?;
+        }
         if !src.license_status.allows_index() {
             if matches!(
                 src.license_status,
@@ -190,18 +298,19 @@ impl Store {
         // fetch gate read it. The withdrawal lands inside this committed
         // transaction, so the refusal cannot roll it back.
         let stored = crate::license::read_license_states(&tx, &src.library)?;
-        if let Some(terminal) = stored.iter().copied().find(|state| state.is_terminal()) {
-            tx.execute(
-                "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
-                params![src.library],
-            )
-            .map_err(StoreError::Sql)?;
+        if let Some(terminal) = deactivate_terminal(&tx, &src.library, &stored)? {
             tx.commit().map_err(StoreError::Sql)?;
             return Err(StoreError::LicenseNotApproved { status: terminal });
         }
 
         if crate::license::withdraw_expired_library(&tx, &src.library)? {
             tx.commit()?;
+            #[cfg(feature = "embeddings")]
+            if embeddings.is_some() {
+                return Err(StoreError::EmbeddingsNotApproved {
+                    status: devdocs_model::LicenseStatus::Expired,
+                });
+            }
             return Err(StoreError::LicenseNotApproved {
                 status: devdocs_model::LicenseStatus::Expired,
             });
@@ -223,23 +332,26 @@ impl Store {
         // library's current approval floor
         // (docs/implementation/07 §Atomic publish, point 2).
         let record = gated_record(&tx, src, &stored)?;
-        let result = publish_inside(&tx, &record, chunks).and_then(|()| {
-            let id =
-                crate::sync::source_id(&tx, src)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            tx.execute("DELETE FROM sync_state WHERE source_id = ?1", [id])?;
-            if let Some(metadata) = metadata {
-                crate::sync::write_metadata(&tx, id, metadata)?;
-            }
-            Ok(())
-        });
-        match result {
-            Ok(()) => tx.commit().map_err(StoreError::Sql),
-            Err(error) => {
-                // Dropping `tx` rolls back; the old generation stays active
-                // and searchable.
-                Err(error)
+        #[cfg(feature = "embeddings")]
+        if embeddings.is_some() {
+            let status = devdocs_model::LicenseStatus::least_privileged(
+                stored
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once(record.license_status)),
+            )
+            .unwrap_or(record.license_status);
+            if status.rank() < devdocs_model::LicenseStatus::ApprovedEmbed.rank() {
+                return Err(StoreError::EmbeddingsNotApproved { status });
             }
         }
+        publish_inside(&tx, &record, chunks, metadata)?;
+        #[cfg(feature = "embeddings")]
+        if let Some((vectors, model)) = embeddings {
+            write_embeddings(&tx, &record, chunks, vectors, model)?;
+        }
+        tx.commit().map_err(StoreError::Sql)?;
+        Ok(record.license_status)
     }
 
     /// Records the terminal license state and deactivates every source
@@ -293,6 +405,26 @@ impl Store {
         tx.commit().map_err(StoreError::Sql)?;
         Ok(())
     }
+}
+
+fn deactivate_terminal(
+    tx: &rusqlite::Transaction<'_>,
+    library: &str,
+    stored: &[devdocs_model::LicenseStatus],
+) -> Result<Option<devdocs_model::LicenseStatus>, StoreError> {
+    let terminal = stored.iter().copied().find(|state| state.is_terminal());
+    if terminal.is_some() {
+        deactivate_library(tx, library)?;
+    }
+    Ok(terminal)
+}
+
+fn deactivate_library(tx: &rusqlite::Transaction<'_>, library: &str) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
+        params![library],
+    )?;
+    Ok(())
 }
 
 /// Loads the rows a withdrawal matches: `(source_id, library,
@@ -374,8 +506,10 @@ fn gated_record(
         return Err(StoreError::LicenseNotApproved { status });
     }
     let mut record = src.clone();
-    if target_row_status.is_none()
-        && let Some(floor) = devdocs_model::LicenseStatus::least_privileged(stored.iter().copied())
+    if let Some(status) = target_row_status {
+        record.license_status = status;
+    } else if let Some(floor) =
+        devdocs_model::LicenseStatus::least_privileged(stored.iter().copied())
     {
         if floor.rank() < devdocs_model::LicenseStatus::ApprovedIndex.rank() {
             return Err(StoreError::LicenseNotApproved { status: floor });
@@ -399,7 +533,7 @@ fn stored_target_row_status(
     let raw: Option<String> = tx
         .query_row(
             "SELECT license_status FROM sources \
-             WHERE library = ?1 COLLATE NOCASE AND version = ?2 AND kind = ?3 \
+             WHERE library = ?1 AND version = ?2 AND kind = ?3 \
              AND origin_url = ?4",
             params![
                 src.library,
@@ -448,6 +582,7 @@ fn publish_inside(
     tx: &rusqlite::Transaction<'_>,
     src: &devdocs_model::SourceRecord,
     chunks: &[NewChunk],
+    metadata: Option<&crate::SyncMetadata>,
 ) -> Result<(), StoreError> {
     refuse_passed_configured_seed(tx, src)?;
     let source_id: i64 = tx
@@ -487,6 +622,11 @@ fn publish_inside(
     .map_err(StoreError::Sql)?;
 
     insert_chunks(tx, source_id, chunks)?;
+    if let Some(metadata) = metadata {
+        crate::sync::write_metadata(tx, source_id, metadata)?;
+    } else {
+        tx.execute("DELETE FROM sync_state WHERE source_id = ?1", [source_id])?;
+    }
 
     tx.execute(
         "UPDATE sources SET active = 1 WHERE source_id = ?1",
@@ -553,4 +693,56 @@ fn rfc3339_utc(instant: time::OffsetDateTime) -> Result<String, StoreError> {
         .replace_offset(time::UtcOffset::UTC)
         .format(&Rfc3339)
         .map_err(StoreError::Timestamp)
+}
+
+#[cfg(feature = "embeddings")]
+fn write_embeddings(
+    tx: &rusqlite::Transaction<'_>,
+    src: &devdocs_model::SourceRecord,
+    chunks: &[NewChunk],
+    vectors: &[crate::QuantizedVector],
+    model: &str,
+) -> Result<(), StoreError> {
+    let Some(first) = vectors.first() else {
+        return Ok(());
+    };
+    let dims = i64::try_from(first.dims)
+        .map_err(|_| StoreError::InvalidEmbeddings("dimension overflow"))?;
+    let identity = format!("binary-sign-le-f32-v1:{model}:{dims}");
+    let remaining: i64 = tx.query_row("SELECT count(*) FROM chunks_vec", [], |row| row.get(0))?;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'embedding_generation'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if remaining > 0 && previous.as_deref() != Some(identity.as_str()) {
+        return Err(StoreError::InvalidEmbeddings(
+            "model or format does not match existing vectors",
+        ));
+    }
+    for (key, value) in [
+        ("embedding_generation", identity),
+        ("embedding_model", model.to_owned()),
+        ("embedding_dimensions", dims.to_string()),
+    ] {
+        tx.execute("INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])?;
+    }
+    let source_id: i64 = tx.query_row(
+        "SELECT source_id FROM sources WHERE library = ?1 AND version = ?2 AND kind = ?3 AND origin_url = ?4",
+        params![src.library, src.version, src.kind.as_str(), src.origin_url.as_str()], |row| row.get(0)
+    )?;
+    for (chunk, vector) in chunks.iter().zip(vectors) {
+        let id: i64 = tx.query_row(
+            "SELECT chunk_id FROM chunks WHERE source_id = ?1 AND ordinal = ?2",
+            params![source_id, i64::from(chunk.ordinal)],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO chunks_vec(chunk_id, vec, dims) VALUES (?1, ?2, ?3)",
+            params![id, vector.bytes, dims],
+        )?;
+    }
+    Ok(())
 }

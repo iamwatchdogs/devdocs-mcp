@@ -1,9 +1,9 @@
 ---
 type: decision record
 title: Tech Stack Decision
-description: The technology decision for devdocs, the score matrix behind it, the rejected alternatives, and the conditions that would reverse it. All versions verified 2026-10-28 (rmcp re-verified 2026-11-29).
+description: The technology decision for devdocs, the score matrix behind it, the rejected alternatives, and the conditions that would reverse it. All versions verified 2026-10-28 (rmcp re-verified 2026-11-29, Rust and fastembed/ort updated 2026-12-02).
 tags: [devdocs, tech-stack, rust, decision]
-timestamp: 2026-11-29T15:58:00Z
+timestamp: 2026-12-12T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -20,12 +20,12 @@ The reasoning comes from the research bundle: the corpus and the retrieval quali
 
 ## Chosen stack
 
-All versions verified 2026-10-28 against crates.io, docs.rs, and the release pages (rmcp re-verified 2026-11-29).
+All versions verified 2026-10-28 against crates.io, docs.rs, and the release pages (rmcp re-verified 2026-11-29, Rust and fastembed/ort updated 2026-12-02).
 
 | Component | Choice | Version | Reason |
 |---|---|---|---|
-| Language | Rust, edition 2024 | 1.99.1 | One binary, no runtime install, memory safety, smallest risk profile for this domain |
-| Async runtime | tokio | 1.54.1 | De-facto standard. MSRV 1.90 matches the workspace floor |
+| Language | Rust, edition 2024 | 1.100.1 | One binary, no runtime install, memory safety, smallest risk profile for this domain |
+| Async runtime | tokio | 1.54.1 | De-facto standard. Fits the 1.100.1 workspace floor |
 | HTTP client | reqwest | 0.13.5 | rustls default TLS. `dns_resolver` hook stays available for SSRF pinning |
 | Storage | rusqlite, `bundled` feature | 0.41.0 | Bundles SQLite 3.54.0 with FTS5 compiled in. No system SQLite dependency |
 | CLI parser | clap, `derive` feature | 4.6.7 | De-facto standard for Rust CLIs |
@@ -46,7 +46,7 @@ All versions verified 2026-10-28 against crates.io, docs.rs, and the release pag
 | Paths | dirs | 7.0.0 | XDG-correct data and config directories |
 | OpenAPI | oas3 | 0.22.0 | Most active OpenAPI parser in 2026 |
 | Token count | chars-per-4 heuristic. tiktoken-rs optional | 0.12.1 | Heuristic is the default. Exact mode behind a feature flag |
-| Embeddings (optional) | fastembed | 7.5.0 | ort backend. Default model bge-small-en-v1.5, 384 dimensions, Apache-2.0 |
+| Embeddings (optional) | fastembed + ort | 7.8.0 / =2.0.0-rc.15 | Dynamic ort loader: fastembed (`ort-load-dynamic`, `fancy-regex`) and ort (`load-dynamic`, `api-24`). Default model bge-small-en-v1.5, 384 dimensions, [MIT](https://huggingface.co/BAAI/bge-small-en-v1.5) |
 | Fetch tests | wiremock | 0.6.5 | Async HTTP doubles without network access |
 
 Tree-sitter note. The TypeScript grammar (`tree-sitter-typescript` 0.23.2) still requires binding 0.24 and conflicts with the other grammars. Phase 1 supports Rust, Go, Python, and JavaScript only. TypeScript support waits for a grammar release that accepts binding 0.25 or later. The JavaScript grammar gives partial TypeScript coverage for indexing, with no recall claim.
@@ -113,6 +113,8 @@ The scaffold exposed conflicts between this decision record and the committed re
 - **2026-11-04 — Release gate: a published GitHub release, not an auto-merged release PR.** The 2026-10-31 entry made the `release-plz-pr` job enable auto-merge on its own release PR. Each merge added a `chore: release vX.Y.Z` commit. release-plz read that commit as a new change and opened the next release PR. Auto-merge made the chain continuous. The owner reversed the decision. `publish.yml` now starts only from a published GitHub release or a manual dispatch that names an existing release tag. release-plz runs the `release` command only. No workflow merges a PR. A human bumps the version, commits, and pushes the tag. The 0.1.0 reset and the deleted 0.2.x and 0.3.x tags and releases remove the output of the loop.
 - **2026-11-11 — License expiry: the config seeds, the store enforces.** The docs read the `[sources.<name>]` `expires` line as declarative only: the store stayed authoritative from row creation, and only `source approve --expires` set a lapse date. The gate now carries the configured date at the first-sync bootstrap, the publish seeds it into `sources.license_expires_at`, and a first sync whose configured date has passed refuses with `FETCH_BLOCKED`. `source approve --expires` still wins: the publish seed never clobbers an operator date. The trade: operators get enforcement without a manual stamp, and a stale config date now refuses the first sync.
 - **2026-11-13 — Version correctness: abstentions leave the denominator.** The metric counted every question. The mandated two `unanswerable` abstentions in a 45-question set cap the metric at 0.956, so no run could pass the 0.99 Phase 1 gate. The metric now counts the questions where a result was served. An abstention has no served version to be wrong. A correct `multi_library` answer can come from another library. The top hit now grades against the matched expected ref's version, not the question pin. The 0.99 threshold stays.
+- **2026-12-02 — Toolchain and MSRV 1.100.1, dynamic ONNX Runtime loader.** `fastembed` `7.8.0` (`default-features = false`, `ort-load-dynamic`, `fancy-regex`) and `ort` `=2.0.0-rc.15` (`load-dynamic`, `api-24`) replace `fastembed` `7.5.0` behind `embeddings`. The `ort` `=2.0.0-rc.15` dependency requires Rust `1.100`, so `rust-toolchain.toml` and `rust-version` move to `1.100.1`. Dynamic load avoids upstream `ort-sys` native builds and panics when the shared library is absent. `devdocs-store::ort_runtime` requires `ORT_DYLIB_PATH` to name an absolute ONNX Runtime `1.31.0` library path, and returns `StoreError::EmbeddingsRuntime` (`UPSTREAM_ERROR`, exit `3`) on failure. Default builds remain embeddings-off, while 4 release targets also ship `-embeddings` archives with bundled ONNX Runtime `1.31.0` libraries ahead of `#17`.
+- **2026-12-07 — Explicit ONNX Runtime path.** Automatic sibling lookup used `current_exe` to select native code and could select an attacker-controlled path. Require an absolute `ORT_DYLIB_PATH` instead; the operator must trust the environment, library, and parent directories. Release archives still bundle the runtime.
 
 ## Out of scope by decision
 

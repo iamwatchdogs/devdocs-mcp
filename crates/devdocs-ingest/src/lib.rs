@@ -4,6 +4,8 @@
 //! (docs/implementation/09 §Fetch guard invariants).
 
 pub mod chrome;
+#[cfg(feature = "embeddings")]
+mod embeddings;
 pub mod error;
 pub mod events;
 pub mod filter;

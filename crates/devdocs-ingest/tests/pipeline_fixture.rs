@@ -2027,3 +2027,65 @@ async fn sync_skips_unchanged_corpus_but_refreshes_changed_linked_page() {
         0
     );
 }
+
+#[cfg(feature = "embeddings")]
+#[tokio::test]
+async fn embeddings_require_approval_before_model_loading_or_publish() {
+    let dir = fixture_dir();
+    let fixture = FixtureSet::load(dir.path()).unwrap();
+    let mut config = config();
+    config.index.embeddings = true;
+    let guard = FetchGuard::from_fetch_config(&config.fetch);
+    let db = tempfile::tempdir().unwrap();
+    let store = Arc::new(devdocs_testkit::open_migrated(&db.path().join("docs.db")).unwrap());
+    let url = Url::parse("https://docs.acme.test/llms.txt").unwrap();
+    let error = IngestJob::new(&config, &guard, Some(&fixture))
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        devdocs_ingest::IngestError::Store(devdocs_store::StoreError::LicenseNotApproved {
+            status: LicenseStatus::ApprovedIndex
+        })
+    ));
+    assert_eq!(
+        store
+            .search_fts(&devdocs_store::build_match_query("cursors"), 10)
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sync_rebuilds_when_embeddings_become_effective() {
+    let dir = fixture_dir();
+    let fixture = FixtureSet::load(dir.path()).unwrap();
+    let mut config = config();
+    config.index.embeddings = false;
+    let guard = FetchGuard::from_fetch_config(&config.fetch);
+    let db = tempfile::tempdir().unwrap();
+    let store = Arc::new(devdocs_testkit::open_migrated(&db.path().join("docs.db")).unwrap());
+    let url = Url::parse("https://docs.acme.test/llms.txt").unwrap();
+    IngestJob::new(&config, &guard, Some(&fixture))
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap();
+    config.index.embeddings = true;
+    let result = IngestJob::new(&config, &guard, Some(&fixture))
+        .with_sync()
+        .run(store, &url, "acme", "1.0")
+        .await;
+    #[cfg(not(feature = "embeddings"))]
+    assert_eq!(result.unwrap().events.unchanged_sources, 1);
+    #[cfg(feature = "embeddings")]
+    assert!(matches!(
+        result,
+        Err(devdocs_ingest::IngestError::Store(
+            devdocs_store::StoreError::LicenseNotApproved {
+                status: LicenseStatus::ApprovedIndex
+            }
+        ))
+    ));
+}

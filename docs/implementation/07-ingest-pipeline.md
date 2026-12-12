@@ -3,7 +3,7 @@ type: guide
 title: Ingest Pipeline (L1 + L2)
 description: The source adapters, the fetch guard, the license gate, the normalization and segmentation pipeline, dedup, the injection filter, and the refresh policy for devdocs.
 tags: [devdocs, ingest, llms-txt, git, openapi, html, segmentation]
-timestamp: 2026-12-03T04:56:47Z
+timestamp: 2026-12-12T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -246,6 +246,14 @@ The oversized-comment shape runs at the page level: segmentation splits any stan
 The comment state carries across chunk boundaries: a chunk cut out of the page mid-comment starts inside an open comment, and its own scan would otherwise rebuild the state from its first line — a fence-like line inside the comment would open a fence and shelter every directive after it. The comment states for all chunk cut points are collected in one page scan (`devdocs_ingest::filter::comment_open_states`) inside the segmentation blocking task, and the chunk-level pass seeds from the collected state (`devdocs_ingest::filter::run_with_state`; `run` stays the false-seeding form, and `comment_open_at` stays as the per-offset semantics reference the collector's equivalence tests check against). The header and the body scan separately and their reports merge (the rule lists union deduplicated, the caution flags OR): the header always scans unseeded, because its breadcrumb carries raw heading text and a `-->` or unclosed `<!--` in it would flip the body's seeded state and shelter body directives behind a synthetic fence. Seeding is recall-first: comment text never opens a fence, so the seed can only move more text out of fences and into the rule-checked set, never shrink it.
 
 Quarantined chunks are visible with `devdocs db quarantine list` and can be released by an operator flag. The tool never serves a quarantined chunk. A review-flagged chunk still serves, but the fused score carries a fixed confidence penalty of × 0.5 at serving time.
+
+## Optional embeddings
+
+With the `embeddings` build feature and `index.embeddings = true`, the shared ingest path embeds prepared chunks with BGE-small-en-v1.5. The source must reach `approved_embed` before inference. The first ingest grants `approved_index`, so the operator must approve the higher stage before an embedding ingest. Model initialization and inference run on a blocking worker. The operator downloads the model and tokenizer files into the local cache before ingest, as described in the README; ingest makes no model network requests. The model identity includes a hash of the loaded model and tokenizer files, the pooling and binary formats, and the `input-v1` text preparation version. Bump the input version when segmentation or embedding text preparation changes, so incompatible vectors cannot silently share an index generation.
+
+The publish transaction rechecks the stored license and writes the vectors with the chunks and model identity. A failure rolls back the generation. The vector table and its identity format are described in [06](06-data-model.md) §Optional vector table. Query-side vector search remains separate work.
+
+When changing the model or input format for an index that has vectors from multiple sources, build a fresh database at a separate path with `--db <new-path>`. With embeddings disabled, ingest each registered source into that database, then use `devdocs --db <new-path> source approve <name> approved_embed` for each source after you confirm its rights. Enable embeddings and ingest each source again. Verify the new index before switching `[index].path` to it. Keep the old database until the new index is verified. A fresh database also has fresh license history and session data; review any state that must be retained before switching.
 
 ## Atomic publish
 

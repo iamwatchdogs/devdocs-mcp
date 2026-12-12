@@ -1,6 +1,6 @@
 //! Durable refresh metadata for published source generations.
 
-use devdocs_model::{CorpusEntry, LicenseStatus, SourceRecord};
+use devdocs_model::{CorpusEntry, SourceRecord};
 use rusqlite::{OptionalExtension, params};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -133,24 +133,7 @@ impl Store {
         }
         let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let states = crate::license::read_license_states(&tx, &src.library)?;
-        if let Some(status) = states.iter().copied().find(|s| s.is_terminal()) {
-            tx.execute(
-                "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
-                [&src.library],
-            )?;
-            tx.commit()?;
-            return Err(StoreError::LicenseNotApproved { status });
-        }
-        if crate::license::withdraw_expired_library(&tx, &src.library)? {
-            tx.commit()?;
-            return Err(StoreError::LicenseNotApproved {
-                status: LicenseStatus::Expired,
-            });
-        }
-        if let Some(status) = states.into_iter().find(|s| !s.allows_fetch()) {
-            return Err(StoreError::LicenseNotApproved { status });
-        }
+        let (tx, _states) = crate::license::enforce_library_gate(tx, &src.library)?;
         let Some(id) = source_id(&tx, src)? else {
             return Ok(false);
         };

@@ -1765,6 +1765,87 @@ fn publish_withdraws_when_expiry_passes_during_fetch() {
 }
 
 #[test]
+fn expiry_takes_precedence_over_pending_review_in_publish_and_unchanged_sync() {
+    for unchanged in [false, true] {
+        // Passed expiry on a `pending_review` row flips to `expired` and withdraws.
+        let expired_rig = rig();
+        let src = source(LicenseStatus::ApprovedIndex);
+        let metadata = devdocs_store::SyncMetadata {
+            checked_at: OffsetDateTime::now_utc(),
+            fingerprint: [7; 32],
+            root_etag: None,
+            generation: 0,
+        };
+        expired_rig
+            .store
+            .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+            .unwrap();
+        let saved = expired_rig.store.sync_metadata(&src).unwrap().unwrap();
+        set_row_status(&expired_rig.conn, &src.version, "pending_review");
+        expired_rig
+            .conn
+            .execute("UPDATE sources SET license_expires_at = '2000-01-01'", [])
+            .unwrap();
+
+        let err = if unchanged {
+            expired_rig
+                .store
+                .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+                .unwrap_err()
+        } else {
+            expired_rig
+                .store
+                .publish_generation_with_sync_checked(
+                    &src,
+                    &[chunk(0, None, "must not publish")],
+                    &metadata,
+                    Some(saved.generation),
+                )
+                .unwrap_err()
+        };
+        assert_license_refused(err, LicenseStatus::Expired);
+        let (status, active, _, _) = gate_snapshot(&expired_rig.conn);
+        assert_eq!(status, "expired");
+        assert_eq!(active, 0);
+        assert_one_expiry_audit(&expired_rig.conn);
+
+        // Future expiry on a `pending_review` row refuses with `pending_review` and writes nothing.
+        let future_rig = rig();
+        future_rig
+            .store
+            .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+            .unwrap();
+        let saved = future_rig.store.sync_metadata(&src).unwrap().unwrap();
+        set_row_status(&future_rig.conn, &src.version, "pending_review");
+        future_rig
+            .conn
+            .execute("UPDATE sources SET license_expires_at = '2999-01-01'", [])
+            .unwrap();
+
+        let err = if unchanged {
+            future_rig
+                .store
+                .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+                .unwrap_err()
+        } else {
+            future_rig
+                .store
+                .publish_generation_with_sync_checked(
+                    &src,
+                    &[chunk(0, None, "must not publish")],
+                    &metadata,
+                    Some(saved.generation),
+                )
+                .unwrap_err()
+        };
+        assert_license_refused(err, LicenseStatus::PendingReview);
+        let (status, active, _, _) = gate_snapshot(&future_rig.conn);
+        assert_eq!(status, "pending_review");
+        assert_eq!(active, 1);
+    }
+}
+
+#[test]
 fn query_activity_tracks_only_the_most_recent_library_timestamp() {
     let rig = rig();
     let now = OffsetDateTime::now_utc();

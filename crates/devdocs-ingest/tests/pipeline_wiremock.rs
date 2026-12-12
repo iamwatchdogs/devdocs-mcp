@@ -371,29 +371,51 @@ async fn sync_revalidates_index_checks_linked_pages_and_keeps_old_generation_on_
     );
 }
 
-#[tokio::test]
-async fn sync_revalidates_distinct_query_sources_with_their_own_etags() {
+/// Mounts a query-keyed `/llms.txt` endpoint that serves `200` with `etag`
+/// initially and expects one conditional `304` revalidation with that `etag`.
+async fn mount_etag_query_index(server: &MockServer, query: &str, etag: &str) {
     use wiremock::matchers::{header, query_param};
 
+    Mock::given(path("/llms.txt"))
+        .and(query_param("key", query))
+        .and(header("if-none-match", etag))
+        .respond_with(ResponseTemplate::new(304))
+        .expect(1)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(path("/llms.txt"))
+        .and(query_param("key", query))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", etag)
+                .set_body_string(INDEX),
+        )
+        .mount(server)
+        .await;
+}
+
+/// Builds a two-page replay fixture for `index_url` (with optional `ETag`)
+/// and `intro_url`.
+fn build_replay_fixture(
+    index_url: &url::Url,
+    intro_url: &url::Url,
+    index_etag: Option<&str>,
+) -> (tempfile::TempDir, devdocs_ingest::fixture::FixtureSet) {
+    let recorder = devdocs_ingest::Recorder::new();
+    recorder.record_with_etag(index_url, index_url, 200, &[], INDEX, index_etag);
+    recorder.record_with_etag(intro_url, intro_url, 200, &[], INTRO, None);
+    let dir = tempfile::tempdir().unwrap();
+    recorder.write(dir.path()).unwrap();
+    let fixture = devdocs_ingest::fixture::FixtureSet::load(dir.path()).unwrap();
+    (dir, fixture)
+}
+
+#[tokio::test]
+async fn sync_revalidates_distinct_query_sources_with_their_own_etags() {
     let server = MockServer::start().await;
     for (query, etag) in [("private-one", "\"first\""), ("private-two", "\"second\"")] {
-        Mock::given(path("/llms.txt"))
-            .and(query_param("key", query))
-            .and(header("if-none-match", etag))
-            .respond_with(ResponseTemplate::new(304))
-            .expect(1)
-            .with_priority(1)
-            .mount(&server)
-            .await;
-        Mock::given(path("/llms.txt"))
-            .and(query_param("key", query))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("ETag", etag)
-                    .set_body_string(INDEX),
-            )
-            .mount(&server)
-            .await;
+        mount_etag_query_index(&server, query, etag).await;
     }
     mount_ok(&server, "/intro.md", INTRO).await;
     let (_db, store) = store();
@@ -435,20 +457,8 @@ async fn replay_ignores_invalid_etag_and_subsequent_sync_sends_unconditional_req
 
     let index_url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
     let intro_url = url::Url::parse(&format!("{}/intro.md", server.uri())).unwrap();
-
-    let recorder = devdocs_ingest::Recorder::new();
-    recorder.record_with_etag(
-        &index_url,
-        &index_url,
-        200,
-        &[],
-        INDEX,
-        Some("\"bad\netag\""),
-    );
-    recorder.record_with_etag(&intro_url, &intro_url, 200, &[], INTRO, None);
-    let fixture_dir = tempfile::tempdir().unwrap();
-    recorder.write(fixture_dir.path()).unwrap();
-    let fixture = devdocs_ingest::fixture::FixtureSet::load(fixture_dir.path()).unwrap();
+    let (_fixture_dir, fixture) =
+        build_replay_fixture(&index_url, &intro_url, Some("\"bad\netag\""));
 
     let db = tempfile::tempdir().unwrap();
     let db_path = db.path().join("docs.db");
@@ -460,14 +470,12 @@ async fn replay_ignores_invalid_etag_and_subsequent_sync_sends_unconditional_req
         .run(Arc::clone(&store), &index_url, "acme", "1.0")
         .await
         .unwrap();
-
-    let mut etag_count = i64::MAX;
     devdocs_testkit::open_migrated_and(&db_path, |conn| {
-        etag_count = conn.query_row("SELECT COUNT(*) FROM sync_etags", [], |row| row.get(0))?;
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM sync_etags", [], |r| r.get(0))?;
+        assert_eq!(count, 0);
         Ok(())
     })
     .unwrap();
-    assert_eq!(etag_count, 0);
 
     let result = IngestJob::new(&config, &guard, None)
         .with_sync()

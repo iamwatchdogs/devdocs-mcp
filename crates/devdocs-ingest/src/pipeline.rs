@@ -1275,16 +1275,8 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn outcome_reports_committed_license_after_approval_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(
-            devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap(),
-        );
-        let config = devdocs_testkit::base_config();
-        let guard = FetchGuard::from_fetch_config(&config.fetch);
-        let job = IngestJob::new(&config, &guard, None);
-        let record = SourceRecord {
+    fn index_approved_git_source() -> SourceRecord {
+        SourceRecord {
             id: devdocs_model::source::SourceId(0),
             library: "acme".to_owned(),
             version: "1".to_owned(),
@@ -1295,7 +1287,19 @@ mod tests {
             license_status: LicenseStatus::ApprovedIndex,
             license_expires_at: None,
             fetched_at: OffsetDateTime::now_utc(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn outcome_reports_committed_license_after_approval_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap(),
+        );
+        let config = devdocs_testkit::base_config();
+        let guard = FetchGuard::from_fetch_config(&config.fetch);
+        let job = IngestJob::new(&config, &guard, None);
+        let record = index_approved_git_source();
         let prepared = |record: SourceRecord| Prepared {
             record,
             new_chunks: vec![],
@@ -1396,18 +1400,7 @@ mod tests {
     fn fake_embedder_is_not_called_without_approval() {
         let dir = tempfile::tempdir().unwrap();
         let store = devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap();
-        let record = SourceRecord {
-            id: devdocs_model::source::SourceId(0),
-            library: "acme".to_owned(),
-            version: "1".to_owned(),
-            kind: SourceKind::Git,
-            origin_url: Url::parse("https://example.com").unwrap(),
-            commit_sha: None,
-            license: Some("MIT".to_owned()),
-            license_status: LicenseStatus::ApprovedIndex,
-            license_expires_at: None,
-            fetched_at: OffsetDateTime::now_utc(),
-        };
+        let record = index_approved_git_source();
         let error = publish_embeddings(&store, &record, &[], |_| panic!("embedder must not run"))
             .unwrap_err();
         assert!(matches!(
@@ -1438,18 +1431,7 @@ mod tests {
     fn stored_approval_advanced_during_preparation_allows_embedding() {
         let dir = tempfile::tempdir().unwrap();
         let store = devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap();
-        let record = SourceRecord {
-            id: devdocs_model::source::SourceId(0),
-            library: "acme".to_owned(),
-            version: "1".to_owned(),
-            kind: SourceKind::Git,
-            origin_url: Url::parse("https://example.com").unwrap(),
-            commit_sha: None,
-            license: Some("MIT".to_owned()),
-            license_status: LicenseStatus::ApprovedIndex,
-            license_expires_at: None,
-            fetched_at: OffsetDateTime::now_utc(),
-        };
+        let record = index_approved_git_source();
         store.publish_generation(&record, &[]).unwrap();
         store
             .transition_license("acme", LicenseStatus::ApprovedEmbed, "op", None, None)

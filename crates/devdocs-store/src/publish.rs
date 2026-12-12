@@ -104,6 +104,19 @@ impl Store {
         src: &devdocs_model::SourceRecord,
         chunks: &[NewChunk],
     ) -> Result<(), StoreError> {
+        self.publish_generation_reporting_license(src, chunks)
+            .map(|_| ())
+    }
+
+    /// Publishes a generation and returns the target row's committed license state.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::publish_generation`].
+    pub fn publish_generation_reporting_license(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+    ) -> Result<devdocs_model::LicenseStatus, StoreError> {
         self.publish_generation_inner(src, chunks, None)
     }
 
@@ -116,6 +129,22 @@ impl Store {
         vectors: &[crate::QuantizedVector],
         model: &str,
     ) -> Result<(), StoreError> {
+        self.publish_generation_with_embeddings_reporting_license(src, chunks, vectors, model)
+            .map(|_| ())
+    }
+
+    /// Publishes chunks and vectors, returning the committed target license state.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::publish_generation_with_embeddings`].
+    #[cfg(feature = "embeddings")]
+    pub fn publish_generation_with_embeddings_reporting_license(
+        &self,
+        src: &devdocs_model::SourceRecord,
+        chunks: &[NewChunk],
+        vectors: &[crate::QuantizedVector],
+        model: &str,
+    ) -> Result<devdocs_model::LicenseStatus, StoreError> {
         if model.trim().is_empty()
             || vectors.len() != chunks.len()
             || vectors.iter().any(|vector| vector.dims != vectors[0].dims)
@@ -153,7 +182,7 @@ impl Store {
         chunks: &[NewChunk],
         #[cfg(feature = "embeddings")] embeddings: Option<(&[crate::QuantizedVector], &str)>,
         #[cfg(not(feature = "embeddings"))] _embeddings: Option<()>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<devdocs_model::LicenseStatus, StoreError> {
         #[cfg(feature = "embeddings")]
         if embeddings.is_some() {
             self.sweep_expired(&devdocs_model::now_rfc3339())?;
@@ -232,7 +261,10 @@ impl Store {
             Ok(())
         });
         match result {
-            Ok(()) => tx.commit().map_err(StoreError::Sql),
+            Ok(()) => {
+                tx.commit().map_err(StoreError::Sql)?;
+                Ok(record.license_status)
+            }
             Err(error) => {
                 // Dropping `tx` rolls back; the old generation stays active
                 // and searchable.
@@ -388,8 +420,10 @@ fn gated_record(
         return Err(StoreError::LicenseNotApproved { status });
     }
     let mut record = src.clone();
-    if target_row_status.is_none()
-        && let Some(floor) = devdocs_model::LicenseStatus::least_privileged(stored.iter().copied())
+    if let Some(status) = target_row_status {
+        record.license_status = status;
+    } else if let Some(floor) =
+        devdocs_model::LicenseStatus::least_privileged(stored.iter().copied())
     {
         if floor.rank() < devdocs_model::LicenseStatus::ApprovedIndex.rank() {
             return Err(StoreError::LicenseNotApproved { status: floor });
@@ -413,7 +447,7 @@ fn stored_target_row_status(
     let raw: Option<String> = tx
         .query_row(
             "SELECT license_status FROM sources \
-             WHERE library = ?1 COLLATE NOCASE AND version = ?2 AND kind = ?3 \
+             WHERE library = ?1 AND version = ?2 AND kind = ?3 \
              AND origin_url = ?4",
             params![
                 src.library,

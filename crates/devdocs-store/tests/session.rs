@@ -140,7 +140,8 @@ fn migration_preserves_existing_session_history() {
     drop(store);
     let mut conn = Connection::open(&db).unwrap();
     conn.execute_batch(
-        "DROP TABLE chunks_vec; DROP TABLE session_hashes; DROP TABLE session_legacy; DROP TABLE search_revision; \
+        "DROP TABLE chunks_vec; DROP TABLE sync_etags; DROP TABLE sync_state; DROP TABLE library_activity; ALTER TABLE sources DROP COLUMN generation; \
+         DROP TABLE session_hashes; DROP TABLE session_legacy; DROP TABLE search_revision; \
          DROP TRIGGER search_revision_sources_insert; DROP TRIGGER search_revision_sources_update; DROP TRIGGER search_revision_sources_delete; \
          DROP TRIGGER search_revision_chunks_insert; DROP TRIGGER search_revision_chunks_update; DROP TRIGGER search_revision_chunks_delete; \
          DROP TRIGGER search_revision_symbols_insert; DROP TRIGGER search_revision_symbols_update; DROP TRIGGER search_revision_symbols_delete; PRAGMA user_version = 6;",

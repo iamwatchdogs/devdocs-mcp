@@ -65,7 +65,8 @@ pub struct LicenseGrant {
 /// stored state sits below `approved_fetch`, or when the configured expiry
 /// has already passed and would become a recorded seed;
 /// [`Error::Upstream`] with `UPSTREAM_ERROR` when the store read fails;
-/// [`Error::ConfigInvalid`] when the entry's `expires` key does not parse.
+/// [`Error::ConfigInvalid`] when the entry's `expires` key does not parse,
+/// an entry carries an unparsable URL, or two entries share `url`.
 pub fn gate_fetch(store: &Store, config: &Config, url: &Url) -> Result<LicenseGrant, Error> {
     let Some((name, entry)) = find_entry(config, url)? else {
         return Err(pending_review_refusal(url));
@@ -162,7 +163,8 @@ pub fn pending_review_refusal(url: &Url) -> Error {
 /// error still writes no database.
 ///
 /// # Errors
-/// [`Error::ConfigInvalid`] when an entry carries an unparsable URL.
+/// [`Error::ConfigInvalid`] when an entry carries an unparsable URL or two
+/// entries share `url`.
 pub fn registry_name(config: &Config, url: &Url) -> Result<Option<String>, Error> {
     Ok(find_entry(config, url)?.map(|(name, _)| name))
 }
@@ -177,7 +179,8 @@ pub fn registry_name(config: &Config, url: &Url) -> Result<Option<String>, Error
 ///
 /// # Errors
 /// [`Error::Upstream`] with `UPSTREAM_ERROR` when the store read fails, or
-/// [`Error::ConfigInvalid`] when an entry carries an unparsable URL.
+/// [`Error::ConfigInvalid`] when an entry carries an unparsable URL or two
+/// entries share `url`.
 pub fn refused_status(
     store: &Store,
     config: &Config,
@@ -206,15 +209,9 @@ fn find_entry<'a>(
     config: &'a Config,
     url: &Url,
 ) -> Result<Option<(String, &'a devdocs_model::config::SourceConfig)>, Error> {
-    for (name, entry) in &config.sources {
-        let Some(candidate) = entry.parsed_url(&format!("sources.{name}"))? else {
-            continue;
-        };
-        if candidate.as_str() == url.as_str() {
-            return Ok(Some((name.clone(), entry)));
-        }
-    }
-    Ok(None)
+    Ok(config
+        .source_by_url(url)?
+        .map(|(name, entry)| (name.to_owned(), entry)))
 }
 
 #[cfg(test)]
@@ -684,5 +681,27 @@ mod tests {
         );
         let grant = gate_fetch(&store, &config, &url("https://docs.acme.test/llms.txt")).unwrap();
         assert_eq!(grant.name, "acme");
+    }
+
+    #[test]
+    fn duplicate_source_urls_are_rejected_at_the_gate() {
+        let (store, _dir) = empty_store();
+        let mut config = config_with("alpha", "https://docs.acme.test/llms.txt");
+        config
+            .sources
+            .insert(String::from("beta"), config.sources["alpha"].clone());
+        let target = url("https://docs.acme.test/llms.txt");
+
+        let err = super::registry_name(&config, &target).unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref key_path, ref reason } if key_path == "sources.beta.url" && reason.contains("sources.alpha.url")),
+            "unexpected error: {err:?}"
+        );
+
+        let err = gate_fetch(&store, &config, &target).unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref key_path, ref reason } if key_path == "sources.beta.url" && reason.contains("sources.alpha.url")),
+            "unexpected error: {err:?}"
+        );
     }
 }

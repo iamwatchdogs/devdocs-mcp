@@ -289,3 +289,290 @@ async fn wire_ingest_publishes_symbols_idempotently() {
         "republish leaves symbol rows unchanged"
     );
 }
+
+#[tokio::test]
+async fn sync_revalidates_index_checks_linked_pages_and_keeps_old_generation_on_failure() {
+    use wiremock::matchers::header;
+
+    let server = MockServer::start().await;
+    Mock::given(path("/llms.txt"))
+        .and(header("if-none-match", "\"index-v1\""))
+        .respond_with(ResponseTemplate::new(304))
+        .expect(3)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/llms.txt"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "\"index-v1\"")
+                .set_body_string(INDEX),
+        )
+        .mount(&server)
+        .await;
+    let page = Mock::given(path("/intro.md"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(INTRO))
+        .mount_as_scoped(&server)
+        .await;
+    let index_url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let config = config(index_url.as_str());
+    let guard = test_guard(&config);
+    let (_db, store) = store();
+    let job = IngestJob::new(&config, &guard, None);
+    job.run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    let unchanged = job
+        .clone()
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(unchanged.events.not_modified_responses, 1);
+    assert_eq!(unchanged.events.unchanged_sources, 1);
+
+    drop(page);
+    let changed = Mock::given(path("/intro.md"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("# Intro\n\nPlatypuses use this SDK.\n"),
+        )
+        .mount_as_scoped(&server)
+        .await;
+    let updated = job
+        .clone()
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(updated.events.not_modified_responses, 1);
+    assert_eq!(updated.events.unchanged_sources, 0);
+    assert_ne!(
+        store
+            .search_fts(&devdocs_store::build_match_query("platypuses"), 10)
+            .unwrap()
+            .len(),
+        0
+    );
+
+    drop(changed);
+    mount_status(&server, "/intro.md", 500).await;
+    assert!(
+        job.with_sync()
+            .run(Arc::clone(&store), &index_url, "acme", "1.0")
+            .await
+            .is_err()
+    );
+    assert_ne!(
+        store
+            .search_fts(&devdocs_store::build_match_query("platypuses"), 10)
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+/// Mounts a query-keyed `/llms.txt` endpoint that serves `200` with `etag`
+/// initially and expects one conditional `304` revalidation with that `etag`.
+async fn mount_etag_query_index(server: &MockServer, query: &str, etag: &str) {
+    use wiremock::matchers::{header, query_param};
+
+    Mock::given(path("/llms.txt"))
+        .and(query_param("key", query))
+        .and(header("if-none-match", etag))
+        .respond_with(ResponseTemplate::new(304))
+        .expect(1)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(path("/llms.txt"))
+        .and(query_param("key", query))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", etag)
+                .set_body_string(INDEX),
+        )
+        .mount(server)
+        .await;
+}
+
+/// Builds a two-page replay fixture for `index_url` (with optional `ETag`)
+/// and `intro_url`.
+fn build_replay_fixture(
+    index_url: &url::Url,
+    intro_url: &url::Url,
+    index_etag: Option<&str>,
+) -> (tempfile::TempDir, devdocs_ingest::fixture::FixtureSet) {
+    let recorder = devdocs_ingest::Recorder::new();
+    recorder.record_with_etag(index_url, index_url, 200, &[], INDEX, index_etag);
+    recorder.record_with_etag(intro_url, intro_url, 200, &[], INTRO, None);
+    let dir = tempfile::tempdir().unwrap();
+    recorder.write(dir.path()).unwrap();
+    let fixture = devdocs_ingest::fixture::FixtureSet::load(dir.path()).unwrap();
+    (dir, fixture)
+}
+
+#[tokio::test]
+async fn sync_revalidates_distinct_query_sources_with_their_own_etags() {
+    let server = MockServer::start().await;
+    for (query, etag) in [("private-one", "\"first\""), ("private-two", "\"second\"")] {
+        mount_etag_query_index(&server, query, etag).await;
+    }
+    mount_ok(&server, "/intro.md", INTRO).await;
+    let (_db, store) = store();
+    let [first, second] = ["private-one", "private-two"]
+        .map(|query| url::Url::parse(&format!("{}/llms.txt?key={query}", server.uri())).unwrap());
+    let mut config = config(first.as_str());
+    config.sources.insert(
+        String::from("beta"),
+        SourceConfig {
+            url: Some(second.to_string()),
+            ..config.sources["acme"].clone()
+        },
+    );
+    let guard = test_guard(&config);
+    let job = IngestJob::new(&config, &guard, None);
+    let sources = [("acme", &first), ("beta", &second)];
+    for (name, url) in sources {
+        job.clone()
+            .run(Arc::clone(&store), url, name, "1.0")
+            .await
+            .unwrap();
+    }
+    for (name, url) in sources {
+        let result = job
+            .clone()
+            .with_sync()
+            .run(Arc::clone(&store), url, name, "1.0")
+            .await
+            .unwrap();
+        assert_eq!(result.events.not_modified_responses, 1);
+    }
+}
+
+#[tokio::test]
+async fn replay_ignores_invalid_etag_and_subsequent_sync_sends_unconditional_request() {
+    let server = MockServer::start().await;
+    mount_ok(&server, "/llms.txt", INDEX).await;
+    mount_ok(&server, "/intro.md", INTRO).await;
+
+    let index_url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let intro_url = url::Url::parse(&format!("{}/intro.md", server.uri())).unwrap();
+    let (_fixture_dir, fixture) =
+        build_replay_fixture(&index_url, &intro_url, Some("\"bad\netag\""));
+
+    let db = tempfile::tempdir().unwrap();
+    let db_path = db.path().join("docs.db");
+    let store = Arc::new(devdocs_testkit::open_migrated(&db_path).unwrap());
+    let config = config(index_url.as_str());
+    let guard = test_guard(&config);
+
+    IngestJob::new(&config, &guard, Some(&fixture))
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    devdocs_testkit::open_migrated_and(&db_path, |conn| {
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM sync_etags", [], |r| r.get(0))?;
+        assert_eq!(count, 0);
+        Ok(())
+    })
+    .unwrap();
+
+    let result = IngestJob::new(&config, &guard, None)
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(result.events.not_modified_responses, 0);
+
+    let requests = server.received_requests().await.unwrap();
+    let index_req = requests
+        .iter()
+        .find(|req| req.url.path() == "/llms.txt")
+        .expect("sync should request /llms.txt");
+    assert!(
+        !index_req.headers.contains_key("if-none-match"),
+        "invalid fixture etag must not be sent as If-None-Match"
+    );
+}
+
+#[tokio::test]
+async fn sync_reports_license_status_observed_after_fetch_change() {
+    struct TransitionOnFetch {
+        store: Arc<devdocs_store::Store>,
+        to: devdocs_model::LicenseStatus,
+        body: &'static str,
+    }
+
+    impl wiremock::Respond for TransitionOnFetch {
+        fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+            self.store
+                .transition_license("acme", self.to, "op", None, None)
+                .unwrap();
+            ResponseTemplate::new(200).set_body_string(self.body)
+        }
+    }
+
+    let server = MockServer::start().await;
+    mount_ok(&server, "/llms.txt", INDEX).await;
+    let initial = Mock::given(path("/intro.md"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(INTRO))
+        .mount_as_scoped(&server)
+        .await;
+
+    let index_url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let config = config(index_url.as_str());
+    let guard = test_guard(&config);
+    let (_db, store) = store();
+    let job = IngestJob::new(&config, &guard, None);
+    let first = job
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(
+        first.license_status,
+        devdocs_model::LicenseStatus::ApprovedIndex
+    );
+
+    // Unchanged corpus: transition happens mid-fetch, after `grant` was read.
+    drop(initial);
+    let unchanged_hook = Mock::given(path("/intro.md"))
+        .respond_with(TransitionOnFetch {
+            store: Arc::clone(&store),
+            to: devdocs_model::LicenseStatus::ApprovedEmbed,
+            body: INTRO,
+        })
+        .mount_as_scoped(&server)
+        .await;
+    let unchanged = job
+        .clone()
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(unchanged.events.unchanged_sources, 1);
+    assert_eq!(
+        unchanged.license_status,
+        devdocs_model::LicenseStatus::ApprovedEmbed
+    );
+
+    // Changed corpus: transition happens mid-fetch before publish commits.
+    drop(unchanged_hook);
+    let _changed_hook = Mock::given(path("/intro.md"))
+        .respond_with(TransitionOnFetch {
+            store: Arc::clone(&store),
+            to: devdocs_model::LicenseStatus::ApprovedCache,
+            body: "# Intro\n\nUpdated body during fetch.\n",
+        })
+        .mount_as_scoped(&server)
+        .await;
+    let changed = job
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(changed.events.unchanged_sources, 0);
+    assert_eq!(
+        changed.license_status,
+        devdocs_model::LicenseStatus::ApprovedCache
+    );
+}

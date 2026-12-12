@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use common::{Env, output};
 use serde_json::Value;
@@ -981,7 +981,7 @@ fn db_migrate_runs_and_is_idempotent() {
     );
     assert_eq!(code, 0, "stderr: {stderr}");
     let result: Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
-    assert_eq!(result["schema_version"], 9);
+    assert_eq!(result["schema_version"], 11);
 
     let (code, stdout, stderr) = output(
         env.cmd(),
@@ -989,7 +989,7 @@ fn db_migrate_runs_and_is_idempotent() {
     );
     assert_eq!(code, 0, "stderr: {stderr}");
     let result: Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
-    assert_eq!(result["schema_version"], 9);
+    assert_eq!(result["schema_version"], 11);
 }
 
 /// `list` on an empty store prints the empty envelope under `--json`.
@@ -1730,16 +1730,366 @@ fn transitions_sweep_a_passed_expiry_before_the_move() {
     );
 }
 
-/// `devdocs sync` is still the M1 placeholder: the empty result envelope
-/// on stdout, exit 0 (docs/implementation/13 §M1).
+/// Sync replays the configured source offline and respects its refresh interval.
 #[test]
-fn sync_prints_the_placeholder_envelope() {
+fn sync_ingests_a_registered_source_and_skips_it_until_due() {
     let env = Env::new();
-    let (code, stdout, stderr) = output(env.cmd(), &["sync"]);
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let body = std::fs::read_to_string(&config).expect("config");
+    std::fs::write(&config, body.replace("kind = \"llms_txt\"\n", "")).expect("config written");
+    let db = env.root.join("sync.db");
+    let args = [
+        "sync",
+        "acme",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--json",
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    let (code, stdout, stderr) = output(env.cmd(), &args);
     assert_eq!(code, 0, "stderr: {stderr}");
-    let envelope: Value = serde_json::from_str(stdout.trim())
-        .unwrap_or_else(|e| panic!("stdout is not JSON: {stdout:?}: {e}"));
-    assert_eq!(envelope["results"], serde_json::json!([]));
+    let first: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    assert_eq!(first["results"][0]["status"], "refreshed");
+    assert_eq!(first["results"][0]["library"], "acme");
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let second: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+    assert_eq!(second["results"][0]["status"], "current");
+}
+
+fn run_fixture_sync(env: &Env, fixture: &Path, config: &Path, db: &Path) -> (i32, String, String) {
+    output(
+        env.cmd(),
+        &[
+            "sync",
+            "acme",
+            "--json",
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    )
+}
+
+fn assert_fixture_sync_fails(env: &Env, fixture: &Path, config: &Path, db: &Path) {
+    let (code, stdout, stderr) = run_fixture_sync(env, fixture, config, db);
+    assert_eq!(code, 3, "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("fixture"), "stderr: {stderr}");
+}
+
+fn search_acme_client(env: &Env, config: &Path, db: &Path) -> Value {
+    let (code, stdout, stderr) = output(
+        env.cmd(),
+        &[
+            "search",
+            "client",
+            "--library",
+            "acme",
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+    report["results"].clone()
+}
+
+fn active_sync_chunks(conn: &rusqlite::Connection) -> Vec<(i64, String)> {
+    let mut statement = conn
+        .prepare(
+            "SELECT chunks.chunk_id, chunks.text FROM chunks JOIN sources USING (source_id) \
+         WHERE sources.active = 1 ORDER BY chunks.chunk_id",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+#[test]
+fn sync_propagates_ingest_failures_and_keeps_existing_content() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let missing = env.root.join("missing-fixture");
+    let config = write_config(&env, true);
+    let body = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{body}refresh_days = 0\n[sources.aaa]\nurl = \"https://denied.test/llms.txt\"\nlicense = \"MIT\"\nexpires = \"2000-01-01\"\n")).unwrap();
+    let db = env.root.join("sync-failure.db");
+    assert_fixture_sync_fails(&env, &missing, &config, &db);
+
+    let (code, stdout, stderr) = run_fixture_sync(&env, &fixture, &config, &db);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(report["results"][0]["library"], "acme");
+    devdocs_testkit::approve_source_to(
+        &db,
+        "acme",
+        devdocs_model::LicenseStatus::ApprovedSnippet,
+        "test",
+    )
+    .unwrap();
+    let results_before = search_acme_client(&env, &config, &db);
+    assert_ne!(results_before.as_array().unwrap().len(), 0);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let before = active_sync_chunks(&conn);
+    assert_ne!(before, Vec::new());
+
+    assert_fixture_sync_fails(&env, &missing, &config, &db);
+    assert_eq!(active_sync_chunks(&conn), before);
+    assert_eq!(search_acme_client(&env, &config, &db), results_before);
+}
+
+#[test]
+fn sync_prints_human_readable_refresh_status() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let db = env.root.join("sync-text.db");
+    let args = [
+        "sync",
+        "acme",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(stdout.trim(), "acme latest: refreshed");
+
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(stdout.trim(), "acme latest: current");
+}
+
+#[test]
+fn verbose_sync_labels_simulated_etag_matches_and_keeps_json_counter() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let manifest = fixture.join("manifest.json");
+    let mut responses: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    responses[0]["headers"]["etag"] = serde_json::json!("index-v1");
+    std::fs::write(&manifest, serde_json::to_vec(&responses).unwrap()).unwrap();
+    let config = write_config(&env, true);
+    let body = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{body}refresh_days = 0\n")).unwrap();
+    let db = env.root.join("sync-verbose.db");
+    let args = [
+        "sync",
+        "--verbose",
+        "--json",
+        "--fixture",
+        fixture.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--db",
+        db.to_str().unwrap(),
+    ];
+    let (code, _, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(
+        report["results"][0]["ingest"]["events"]["not_modified_responses"],
+        1
+    );
+    assert!(
+        stderr.contains("HTTP 304 responses or simulated fixture ETag matches: 1"),
+        "stderr: {stderr}"
+    );
+}
+
+/// An explicit zero-day interval forces a check on each run.
+#[test]
+fn sync_refresh_override_takes_precedence() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let mut body = std::fs::read_to_string(&config).expect("config");
+    body.push_str("refresh_days = 0\n");
+    std::fs::write(&config, body).expect("config written");
+    let db = env.root.join("sync-override.db");
+    let args = [
+        "sync",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--json",
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    for _ in 0..2 {
+        let (code, stdout, stderr) = output(env.cmd(), &args);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+        assert_eq!(report["results"][0]["status"], "refreshed");
+    }
+}
+
+/// Lockfile membership and recent query activity select their shorter intervals.
+#[test]
+fn sync_uses_refresh_classes() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let db = env.root.join("sync-classes.db");
+    let args = [
+        "sync",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--json",
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    let run = || {
+        let mut cmd = env.cmd();
+        cmd.current_dir(&env.root);
+        let (code, stdout, stderr) = output(cmd, &args);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        serde_json::from_str::<Value>(stdout.trim()).expect("JSON report")
+    };
+    assert_eq!(run()["results"][0]["status"], "refreshed");
+    let conn = rusqlite::Connection::open(&db).expect("database");
+    conn.execute(
+        "UPDATE sync_state SET checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-8 days')",
+        [],
+    )
+    .expect("check time");
+    assert_eq!(run()["results"][0]["status"], "current");
+    conn.execute(
+        "INSERT INTO library_activity(library, queried_at) VALUES ('acme', datetime('now'))",
+        [],
+    )
+    .expect("activity");
+    assert_eq!(run()["results"][0]["status"], "refreshed");
+    conn.execute(
+        "UPDATE sync_state SET checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-3 days')",
+        [],
+    )
+    .expect("check time");
+    std::fs::write(
+        env.root.join("Cargo.lock"),
+        "version = 3\n[[package]]\nname = \"acme\"\nversion = \"1.0.0\"\n",
+    )
+    .expect("lockfile");
+    assert_eq!(run()["results"][0]["status"], "refreshed");
+}
+
+/// A denied source is blocked even when it is not due for a refresh.
+#[test]
+fn sync_blocks_a_denied_source_before_fetching() {
+    let env = Env::new();
+    let fixture = write_fixture(&env);
+    let config = write_config(&env, true);
+    let db = env.root.join("sync-denied.db");
+    let args = [
+        "sync",
+        "acme",
+        "--fixture",
+        fixture.to_str().expect("fixture path"),
+        "--json",
+        "--config",
+        config.to_str().expect("config path"),
+        "--db",
+        db.to_str().expect("db path"),
+    ];
+    let (code, _, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let conn = rusqlite::Connection::open(&db).expect("database");
+    conn.execute("UPDATE sources SET license_status = 'denied'", [])
+        .expect("deny");
+    let (code, stdout, stderr) = output(env.cmd(), &args);
+    assert_eq!(code, 3, "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("FETCH_BLOCKED"), "stderr: {stderr}");
+}
+
+#[test]
+fn bulk_sync_reports_refusals_and_refreshes_approved_sources_in_any_order() {
+    use std::fmt::Write as _;
+
+    for refused_name in ["aaa", "zzz"] {
+        let env = Env::new();
+        let fixture = write_fixture(&env);
+        let config = write_config(&env, true);
+        let mut body = std::fs::read_to_string(&config).expect("config");
+        write!(body, "\n[sources.{refused_name}]\nurl = \"https://refused.test/llms.txt\"\nlicense = \"MIT\"\nexpires = \"2000-01-01\"\n").expect("write to string");
+        std::fs::write(&config, body).expect("config written");
+        let db = env.root.join("bulk-sync.db");
+        let args = [
+            "sync",
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ];
+        let (code, stdout, stderr) = output(env.cmd(), &args);
+        assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
+        let report: Value = serde_json::from_str(stdout.trim()).expect("JSON report");
+        assert_eq!(report["results"][0]["library"], "acme");
+        assert_eq!(report["results"][0]["status"], "refreshed");
+        assert_eq!(report["refusals"][0]["library"], refused_name);
+        assert!(report["refusals"][0].get("error").is_none());
+        let error: Value = serde_json::from_str(stderr.lines().last().expect("error line"))
+            .unwrap_or_else(|_| panic!("JSON error: {stderr}"));
+        assert_eq!(error["error"], "FETCH_BLOCKED");
+        let text_args = [
+            "sync",
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+        ];
+        let (code, stdout, stderr) = output(env.cmd(), &text_args);
+        assert_eq!(code, 3, "stdout: {stdout} stderr: {stderr}");
+        assert!(stdout.contains("acme latest: current"), "stdout: {stdout}");
+        assert!(stdout.contains(refused_name), "stdout: {stdout}");
+        assert!(stderr.contains("FETCH_BLOCKED"), "stderr: {stderr}");
+    }
+}
+
+/// An unknown library fails before a fetch can start.
+#[test]
+fn sync_rejects_an_unknown_library() {
+    let env = Env::new();
+    let config = write_config(&env, true);
+    let (code, stdout, stderr) = output(
+        env.cmd(),
+        &[
+            "sync",
+            "unknown",
+            "--json",
+            "--config",
+            config.to_str().expect("config path"),
+        ],
+    );
+    assert_eq!(code, 1, "stderr: {stderr}");
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("unknown source"), "stderr: {stderr}");
 }
 
 /// The `run_mcp` transport guard is public-API behavior: a caller that

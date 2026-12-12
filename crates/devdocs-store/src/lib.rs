@@ -22,20 +22,22 @@ mod search;
 mod session;
 mod spill;
 mod store;
+mod sync;
 
 #[cfg(feature = "embeddings")]
 pub use embeddings::QuantizedVector;
 pub use error::StoreError;
-pub use hash::{canonical_body, content_hash, fast_hash};
+pub use hash::{canonical_body, content_hash, fast_hash, raw_content_hash};
 pub use migrate::{
     AppliedMigration, MIGRATION_COUNT, MigrateOptions, migrate, migrate_with_options,
 };
 #[cfg(feature = "embeddings")]
 pub use ort_runtime::init_ort_environment;
-pub use publish::{NewChunk, Symbol};
+pub use publish::{GenerationGuard, NewChunk, Symbol};
 pub use quarantine::{QuarantineRow, QuarantineState};
 pub use query::build_match_query;
 pub use search::{FtsScope, Hit, SymbolMatch, SymbolScope};
 pub use session::SessionClaim;
 pub use spill::FusionSpill;
 pub use store::{Store, StoreOptions};
+pub use sync::SyncMetadata;

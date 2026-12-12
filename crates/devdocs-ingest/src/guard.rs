@@ -246,6 +246,21 @@ impl GuardPolicy {
     }
 }
 
+/// A guarded HTTP response, including its conditional validator.
+#[derive(Debug)]
+pub struct GuardResponse {
+    /// Response body; empty for a 304.
+    pub body: bytes::Bytes,
+    /// Final URL after redirects.
+    pub url: Url,
+    /// Link relation header values.
+    pub link_headers: Vec<String>,
+    /// HTTP status.
+    pub status: reqwest::StatusCode,
+    /// Entity tag returned by the final response.
+    pub etag: Option<String>,
+}
+
 /// The fetch guard: one configured client-side policy plus the pinned
 /// resolution and connect-time checks (docs/13 §M3 binding sketch:
 /// `FetchGuard { client(), check(&Url), get(&Url) }`).
@@ -352,46 +367,60 @@ impl FetchGuard {
         &self,
         url: &Url,
     ) -> Result<(bytes::Bytes, Url, Vec<String>, reqwest::StatusCode), GuardError> {
-        self.check(url)?;
-        // One deadline spans the DNS lookup and the request: the lookup
-        // spends from it, and the request gets only the time left
-        // (docs/implementation/09 invariant 7).
+        let response = self.get_conditional(url, None).await?;
+        Ok((
+            response.body,
+            response.url,
+            response.link_headers,
+            response.status,
+        ))
+    }
+
+    /// Fetches a representation with an optional entity tag. A 304 is
+    /// returned only for a conditional request; all guard checks still apply.
+    pub async fn get_conditional(
+        &self,
+        url: &Url,
+        etag: Option<&str>,
+    ) -> Result<GuardResponse, GuardError> {
         let deadline = Instant::now() + self.timeout;
-        let pinned = self.resolve_pinned(url, deadline).await?;
-
-        let client = self.build_pinned_client(url, pinned)?;
-
-        // The request spends only the budget left after the lookup; an
-        // exhausted budget refuses before any connection attempt.
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(GuardError::Timeout);
+        let etag = etag.and_then(|tag| reqwest::header::HeaderValue::from_str(tag).ok());
+        let mut conditional = etag.is_some();
+        let mut response = self.send(url, etag, deadline, 0).await?;
+        if conditional && let Some(target) = redirect_target(&response) {
+            // The validator belongs only to the original URL. Count this hop
+            // against the same limit as later redirects.
+            if self.policy.max_redirects == 0 {
+                return Err(GuardError::RedirectLimit {
+                    url: target.to_string(),
+                    limit: self.policy.max_redirects,
+                });
+            }
+            response = self.send(&target, None, deadline, 1).await?;
+            conditional = false;
         }
-        let response = client
-            .get(url.clone())
-            .timeout(remaining)
-            .send()
-            .await
-            .map_err(map_transport)?;
-        self.verify_connect_time(&response, pinned, url)?;
 
         // The status and size checks run on the response of the last hop, so
         // the errors name that hop's URL; a direct fetch reports the request
         // URL because `final_url` equals it.
         let final_url = response.url().clone();
         let status = response.status();
-        if !status.is_success() {
+        if !(status.is_success() || conditional && status == reqwest::StatusCode::NOT_MODIFIED) {
             return Err(GuardError::Http {
                 url: final_url.to_string(),
                 status,
             });
         }
 
+        let response_etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         // The byte cap applies to decompressed bytes: with the gzip feature
         // on, `chunk` yields the decompressed stream
         // (docs/implementation/09 invariant 6).
         let mut body = Vec::new();
-        let mut response = response;
         while let Some(chunk) = response.chunk().await.map_err(map_transport)? {
             let total = body.len() as u64 + chunk.len() as u64;
             if total > self.max_bytes {
@@ -410,7 +439,41 @@ impl FetchGuard {
             .iter()
             .filter_map(|value| value.to_str().ok().map(str::to_owned))
             .collect();
-        Ok((bytes::Bytes::from(body), final_url, link_headers, status))
+        Ok(GuardResponse {
+            body: bytes::Bytes::from(body),
+            url: final_url,
+            link_headers,
+            status,
+            etag: response_etag,
+        })
+    }
+
+    async fn send(
+        &self,
+        url: &Url,
+        etag: Option<reqwest::header::HeaderValue>,
+        deadline: Instant,
+        redirects: usize,
+    ) -> Result<reqwest::Response, GuardError> {
+        self.check(url)?;
+        let pinned = self.resolve_pinned(url, deadline).await?;
+
+        let client = self.build_pinned_client(url, pinned, etag.is_some(), redirects)?;
+
+        // The request spends only the budget left after the lookup; an
+        // exhausted budget refuses before any connection attempt.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(GuardError::Timeout);
+        }
+        let mut request = client.get(url.clone()).timeout(remaining);
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        let response = request.send().await.map_err(map_transport)?;
+        self.verify_connect_time(&response, pinned, url)?;
+
+        Ok(response)
     }
 
     /// Builds the client pinned to `pinned`: ambient proxies off, every
@@ -421,6 +484,8 @@ impl FetchGuard {
         &self,
         url: &Url,
         pinned: IpAddr,
+        conditional: bool,
+        redirects: usize,
     ) -> Result<reqwest::Client, GuardError> {
         let port = url.port_or_known_default().unwrap_or(443);
         reqwest::Client::builder()
@@ -430,7 +495,11 @@ impl FetchGuard {
             // hostnames itself, which would bypass the pinned resolver
             // (docs/implementation/09 invariant 3).
             .no_proxy()
-            .redirect(self.redirect_policy())
+            .redirect(if conditional {
+                reqwest::redirect::Policy::none()
+            } else {
+                self.redirect_policy(redirects)
+            })
             .dns_resolver(PinnedResolver {
                 allow_loopback_for_tests: self.policy.allow_loopback_for_tests,
             })
@@ -447,11 +516,12 @@ impl FetchGuard {
     /// The redirect policy: every hop re-runs the URL checks before the
     /// follow, and the hop limit is 3 by config
     /// (docs/implementation/09 invariant 5).
-    fn redirect_policy(&self) -> reqwest::redirect::Policy {
+    fn redirect_policy(&self, redirects: usize) -> reqwest::redirect::Policy {
         let policy = self.policy;
         reqwest::redirect::Policy::custom(move |attempt| {
             let limit = usize::try_from(policy.max_redirects).unwrap_or(usize::MAX);
-            if attempt.previous().len() >= limit {
+            // The initial URL is already in previous() on the first attempt.
+            if attempt.previous().len() > limit.saturating_sub(redirects) {
                 let url = attempt.url().to_string();
                 return attempt.error(GuardError::RedirectLimit {
                     url,
@@ -495,6 +565,26 @@ impl FetchGuard {
             });
         }
         Ok(())
+    }
+}
+
+fn redirect_target(response: &reqwest::Response) -> Option<Url> {
+    use reqwest::StatusCode;
+
+    match response.status() {
+        StatusCode::MOVED_PERMANENTLY
+        | StatusCode::FOUND
+        | StatusCode::SEE_OTHER
+        | StatusCode::TEMPORARY_REDIRECT
+        | StatusCode::PERMANENT_REDIRECT => {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)?
+                .to_str()
+                .ok()?;
+            response.url().join(location).ok()
+        }
+        _ => None,
     }
 }
 

@@ -175,6 +175,50 @@ async fn ingest_runs_index_to_published_chunks_offline() {
 }
 
 #[tokio::test]
+async fn add_replaces_corrupt_sync_metadata_while_sync_refuses_it() {
+    let fixture_dir = fixture_dir();
+    let fixture = FixtureSet::load(fixture_dir.path()).unwrap();
+    let config = config();
+    let guard = FetchGuard::from_fetch_config(&config.fetch);
+    let db = tempfile::tempdir().unwrap();
+    let db_path = db.path().join("docs.db");
+    let store = Arc::new(devdocs_testkit::open_migrated(&db_path).unwrap());
+    let url = Url::parse("https://docs.acme.test/llms.txt").unwrap();
+    let run = IngestJob::new(&config, &guard, Some(&fixture));
+
+    run.run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap();
+    devdocs_testkit::open_migrated_and(&db_path, |conn| {
+        conn.execute("UPDATE sync_state SET checked_at = 'invalid'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let error = run
+        .clone()
+        .with_sync()
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, devdocs_ingest::IngestError::Store(_)),
+        "{error}"
+    );
+    let added = run
+        .clone()
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert!(added.chunks > 0);
+    let checked = run
+        .with_sync()
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(checked.events.unchanged_sources, 1);
+}
+
+#[tokio::test]
 async fn ingest_denies_a_source_without_a_registry_entry() {
     let dir = fixture_dir();
     let fixture = FixtureSet::load(dir.path()).unwrap();
@@ -1918,6 +1962,72 @@ async fn ingest_quarantines_a_directive_chunk_despite_a_closer_in_the_breadcrumb
     }
 }
 
+#[tokio::test]
+async fn sync_skips_unchanged_corpus_but_refreshes_changed_linked_page() {
+    let dir = fixture_dir();
+    let manifest = dir.path().join("manifest.json");
+    let mut responses: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    responses[0]["headers"]["etag"] = serde_json::json!("\"index-v1\"");
+    std::fs::write(&manifest, serde_json::to_vec(&responses).unwrap()).unwrap();
+    let recorder = devdocs_ingest::Recorder::new();
+    for response in responses.as_array().unwrap() {
+        let url = Url::parse(response["url"].as_str().unwrap()).unwrap();
+        let link = response["headers"]["link"]
+            .as_str()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        recorder.record_with_etag(
+            &url,
+            &url,
+            200,
+            &link,
+            response["body"].as_str().unwrap(),
+            response["headers"]["etag"].as_str(),
+        );
+    }
+    let fixture_dir = tempfile::tempdir().unwrap();
+    recorder.write(fixture_dir.path()).unwrap();
+    let fixture = FixtureSet::load(fixture_dir.path()).unwrap();
+    let config = config();
+    let guard = FetchGuard::from_fetch_config(&config.fetch);
+    let db = tempfile::tempdir().unwrap();
+    let store = Arc::new(devdocs_testkit::open_migrated(&db.path().join("docs.db")).unwrap());
+    let index = Url::parse("https://docs.acme.test/llms.txt").unwrap();
+    let job = IngestJob::new(&config, &guard, Some(&fixture));
+    job.run(Arc::clone(&store), &index, "acme", "1.0")
+        .await
+        .unwrap();
+    let result = job
+        .clone()
+        .with_sync()
+        .run(Arc::clone(&store), &index, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(result.events.unchanged_sources, 1);
+    assert_eq!(result.events.not_modified_responses, 1);
+    assert_eq!(result.chunks, 0);
+
+    responses[4]["body"] = serde_json::json!("# Advanced\n\nNew material about platypuses.\n");
+    std::fs::write(&manifest, serde_json::to_vec(&responses).unwrap()).unwrap();
+    let changed = FixtureSet::load(dir.path()).unwrap();
+    let result = IngestJob::new(&config, &guard, Some(&changed))
+        .with_sync()
+        .run(Arc::clone(&store), &index, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(result.events.not_modified_responses, 1);
+    assert_eq!(result.events.unchanged_sources, 0);
+    assert_ne!(
+        store
+            .search_fts(&devdocs_store::build_match_query("platypuses"), 10)
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
 #[cfg(feature = "embeddings")]
 #[tokio::test]
 async fn embeddings_require_approval_before_model_loading_or_publish() {
@@ -1946,4 +2056,36 @@ async fn embeddings_require_approval_before_model_loading_or_publish() {
             .len(),
         0
     );
+}
+
+#[tokio::test]
+async fn sync_rebuilds_when_embeddings_become_effective() {
+    let dir = fixture_dir();
+    let fixture = FixtureSet::load(dir.path()).unwrap();
+    let mut config = config();
+    config.index.embeddings = false;
+    let guard = FetchGuard::from_fetch_config(&config.fetch);
+    let db = tempfile::tempdir().unwrap();
+    let store = Arc::new(devdocs_testkit::open_migrated(&db.path().join("docs.db")).unwrap());
+    let url = Url::parse("https://docs.acme.test/llms.txt").unwrap();
+    IngestJob::new(&config, &guard, Some(&fixture))
+        .run(Arc::clone(&store), &url, "acme", "1.0")
+        .await
+        .unwrap();
+    config.index.embeddings = true;
+    let result = IngestJob::new(&config, &guard, Some(&fixture))
+        .with_sync()
+        .run(store, &url, "acme", "1.0")
+        .await;
+    #[cfg(not(feature = "embeddings"))]
+    assert_eq!(result.unwrap().events.unchanged_sources, 1);
+    #[cfg(feature = "embeddings")]
+    assert!(matches!(
+        result,
+        Err(devdocs_ingest::IngestError::Store(
+            devdocs_store::StoreError::LicenseNotApproved {
+                status: LicenseStatus::ApprovedIndex
+            }
+        ))
+    ));
 }

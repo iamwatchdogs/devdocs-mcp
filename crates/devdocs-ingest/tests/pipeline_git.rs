@@ -615,3 +615,103 @@ async fn git_fixture_replay_publishes_a_matching_commit_pin() {
     );
     assert_commit_provenance(&replay_store, &url, &repo.tag_sha);
 }
+
+async fn run_git_replay(
+    job: IngestJob<'_>,
+    store: &Arc<devdocs_store::Store>,
+    url: &Url,
+    repo_dir: &Path,
+) -> Result<devdocs_ingest::IngestOutcome, devdocs_ingest::IngestError> {
+    job.run_git(
+        Arc::clone(store),
+        url,
+        "acme",
+        "v1.0.0",
+        GitPin::from("v1.0.0"),
+        repo_dir,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn git_add_replaces_corrupt_sync_metadata_while_sync_refuses_it() {
+    let repo_dir = tempdir().unwrap();
+    let repo = docs_repo(repo_dir.path()).unwrap();
+    let url = repo_url(&repo.work_dir);
+    let config = config(&url);
+    let fixture_dir = tempdir().unwrap();
+    git_fixture(&repo, fixture_dir.path());
+    let guard = guard(&config);
+    let db = tempdir().unwrap();
+    let db_path = db.path().join("docs.db");
+    let store = Arc::new(devdocs_testkit::open_migrated(&db_path).unwrap());
+    let run = IngestJob::new(&config, &guard, None).with_git_fixture(fixture_dir.path());
+
+    run_git_replay(run.clone(), &store, &url, repo_dir.path())
+        .await
+        .unwrap();
+    devdocs_testkit::open_migrated_and(&db_path, |conn| {
+        conn.execute("UPDATE sync_state SET checked_at = 'invalid'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let error = run_git_replay(run.clone().with_sync(), &store, &url, repo_dir.path())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, devdocs_ingest::IngestError::Store(_)),
+        "{error}"
+    );
+    let added = run_git_replay(run.clone(), &store, &url, repo_dir.path())
+        .await
+        .unwrap();
+    assert!(added.chunks > 0);
+    let checked = run_git_replay(run.with_sync(), &store, &url, repo_dir.path())
+        .await
+        .unwrap();
+    assert_eq!(checked.events.unchanged_sources, 1);
+}
+
+#[tokio::test]
+async fn sync_updates_commit_when_git_documents_are_unchanged() {
+    let repo_dir = tempdir().unwrap();
+    let repo = docs_repo(repo_dir.path()).unwrap();
+    let url = repo_url(&repo.work_dir);
+    let config = config(&url);
+    let fixture_dir = tempdir().unwrap();
+    git_fixture(&repo, fixture_dir.path());
+    let guard = guard(&config);
+    let store = store();
+    let run = IngestJob::new(&config, &guard, None).with_git_fixture(fixture_dir.path());
+    run.run_git(
+        Arc::clone(&store),
+        &url,
+        "acme",
+        "v1.0.0",
+        GitPin::from("v1.0.0"),
+        repo_dir.path(),
+    )
+    .await
+    .unwrap();
+    let moved_sha = "1111111111111111111111111111111111111111";
+    std::fs::write(
+        fixture_dir.path().join("commit-sha"),
+        format!("{moved_sha}\n"),
+    )
+    .unwrap();
+    let outcome = run
+        .with_sync()
+        .run_git(
+            Arc::clone(&store),
+            &url,
+            "acme",
+            "v1.0.0",
+            GitPin::from("v1.0.0"),
+            repo_dir.path(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.events.unchanged_sources, 1);
+    assert_eq!(outcome.chunks, 0);
+    assert_commit_provenance(&store, &url, moved_sha);
+}

@@ -953,3 +953,13 @@ fn a_pinned_sha_symbol_lookup_serves_the_normalized_version() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn search_records_activity_for_returned_libraries() {
+    let (dir, store) = seeded_two_versions();
+    assert!(!store.is_library_recently_queried("acme", 30).unwrap());
+    let query = Query::new("routing", Some("acme"), None);
+    search(&store, &query, dir.path(), &Plan::defaults()).unwrap();
+    assert!(store.is_library_recently_queried("acme", 30).unwrap());
+    assert!(!store.is_library_recently_queried("other", 30).unwrap());
+}

@@ -1431,6 +1431,595 @@ fn fetched_at_is_rfc3339_utc() {
     assert!(delta.abs() < StdDuration::from_secs(1));
 }
 
+#[test]
+fn sync_metadata_follows_the_generation_and_unchanged_checks() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [7; 32],
+        root_etag: Some("\"one\"".to_owned()),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "first")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    assert_eq!(saved.fingerprint, metadata.fingerprint);
+    assert_eq!(saved.root_etag, metadata.root_etag);
+    assert_eq!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &metadata.fingerprint)
+            .unwrap(),
+        Some(LicenseStatus::ApprovedIndex)
+    );
+
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "second")], &metadata)
+        .unwrap();
+    assert!(matches!(
+        rig.store.publish_generation_with_sync_checked(
+            &src,
+            &[chunk(0, None, "stale")],
+            &metadata,
+            Some(saved.generation)
+        ),
+        Err(devdocs_store::StoreError::SyncGenerationChanged)
+    ));
+    assert_eq!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &metadata.fingerprint)
+            .unwrap(),
+        None
+    );
+    rig.store
+        .publish_generation(&src, &[chunk(0, None, "third")])
+        .unwrap();
+    assert!(rig.store.sync_metadata(&src).unwrap().is_none());
+}
+
+#[test]
+fn sync_metadata_respects_an_existing_search_snapshot() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let mut metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [1; 32],
+        root_etag: Some("old".to_owned()),
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let (snapshot, _) = rig.store.search_snapshot("session").unwrap();
+    let before = snapshot.sync_metadata(&src).unwrap().unwrap();
+    metadata.fingerprint = [2; 32];
+    metadata.root_etag = Some("new".to_owned());
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "updated")], &metadata)
+        .unwrap();
+    assert_eq!(snapshot.sync_metadata(&src).unwrap(), Some(before));
+    let current = rig.store.sync_metadata(&src).unwrap().unwrap();
+    assert_eq!(current.fingerprint, [2; 32]);
+    assert_eq!(current.root_etag.as_deref(), Some("new"));
+}
+
+#[test]
+fn terminal_license_withdrawal_takes_precedence_over_a_stale_generation() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let mut sibling = src.clone();
+    sibling.version = "17.0.0".to_owned();
+    let metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [7; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    for record in [&src, &sibling] {
+        rig.store
+            .publish_generation_with_sync(record, &[chunk(0, None, "original")], &metadata)
+            .unwrap();
+    }
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "new")], &metadata)
+        .unwrap();
+    set_row_status(&rig.conn, &sibling.version, "revoked");
+
+    let error = rig
+        .store
+        .publish_generation_with_sync_checked(
+            &src,
+            &[chunk(0, None, "stale")],
+            &metadata,
+            Some(saved.generation),
+        )
+        .unwrap_err();
+    assert_license_refused(error, LicenseStatus::Revoked);
+    let active: i64 = rig
+        .conn
+        .query_row("SELECT COUNT(*) FROM sources WHERE active = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(active, 0, "all library versions must be withdrawn");
+}
+
+#[test]
+fn sync_metadata_failure_rolls_back_content() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let mut metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [1; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    rig.conn.execute_batch(
+        "CREATE TRIGGER fail_etag BEFORE INSERT ON sync_etags BEGIN SELECT RAISE(FAIL, 'etag failure'); END;"
+    ).unwrap();
+    metadata.root_etag = Some("new".to_owned());
+    assert!(
+        rig.store
+            .publish_generation_with_sync(&src, &[chunk(0, None, "replacement")], &metadata)
+            .is_err()
+    );
+    assert_eq!(rig.store.sync_metadata(&src).unwrap().unwrap(), saved);
+    let id = rig
+        .store
+        .find_source(&src.library, &src.version)
+        .unwrap()
+        .unwrap();
+    assert!(
+        rig.store.source_chunks(id).unwrap()[0]
+            .text
+            .contains("original")
+    );
+}
+
+#[test]
+fn refused_license_cannot_advance_unchanged_sync() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [1; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    rig.conn
+        .execute("UPDATE sources SET license_status = 'revoked'", [])
+        .unwrap();
+    assert!(matches!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint),
+        Err(devdocs_store::StoreError::LicenseNotApproved {
+            status: LicenseStatus::Revoked
+        })
+    ));
+    assert!(rig.store.sync_metadata(&src).unwrap().is_none());
+    let fingerprint: Vec<u8> = rig
+        .conn
+        .query_row("SELECT fingerprint FROM sync_state", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(fingerprint, saved.fingerprint);
+}
+
+#[test]
+fn unchanged_sync_withdraws_all_versions_when_any_license_is_terminal() {
+    for terminal in ["revoked", "expired", "denied"] {
+        let rig = rig();
+        let src = source(LicenseStatus::ApprovedIndex);
+        let mut sibling = src.clone();
+        sibling.version = "17.0.0".to_owned();
+        let metadata = devdocs_store::SyncMetadata {
+            checked_at: OffsetDateTime::now_utc(),
+            fingerprint: [7; 32],
+            root_etag: None,
+            generation: 0,
+        };
+        for record in [&src, &sibling] {
+            rig.store
+                .publish_generation_with_sync(record, &[chunk(0, None, "original")], &metadata)
+                .unwrap();
+        }
+        let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+        set_row_status(&rig.conn, &src.version, "pending_review");
+        set_row_status(&rig.conn, &sibling.version, terminal);
+
+        assert!(matches!(
+            rig.store.record_unchanged_sync(&src, &saved, &saved.fingerprint),
+            Err(devdocs_store::StoreError::LicenseNotApproved { status }) if status.is_terminal()
+        ));
+        let active: i64 = rig
+            .conn
+            .query_row("SELECT COUNT(*) FROM sources WHERE active = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(active, 0, "all versions withdraw for {terminal}");
+    }
+}
+
+#[test]
+fn unchanged_sync_preserves_active_rows_for_pending_review() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [7; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    set_row_status(&rig.conn, &src.version, "pending_review");
+
+    assert_license_refused(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+            .unwrap_err(),
+        LicenseStatus::PendingReview,
+    );
+    assert_eq!(rig.store.sync_metadata(&src).unwrap().unwrap(), saved);
+}
+
+fn assert_one_expiry_audit(conn: &Connection) {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key LIKE 'audit:%' AND value LIKE '%auto:expiry%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn unchanged_sync_withdraws_when_expiry_passes_during_fetch() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [7; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    rig.conn
+        .execute("UPDATE sources SET license_expires_at = '2000-01-01'", [])
+        .unwrap();
+
+    assert_license_refused(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+            .unwrap_err(),
+        LicenseStatus::Expired,
+    );
+    let (status, active, _, _) = gate_snapshot(&rig.conn);
+    assert_eq!(status, "expired");
+    assert_eq!(active, 0);
+    assert_one_expiry_audit(&rig.conn);
+}
+
+#[test]
+fn publish_withdraws_when_expiry_passes_during_fetch() {
+    for stale in [false, true] {
+        let rig = rig();
+        let src = source(LicenseStatus::ApprovedIndex);
+        let metadata = devdocs_store::SyncMetadata {
+            checked_at: OffsetDateTime::now_utc(),
+            fingerprint: [7; 32],
+            root_etag: None,
+            generation: 0,
+        };
+        rig.store
+            .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+            .unwrap();
+        let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+        if stale {
+            rig.store
+                .publish_generation_with_sync(&src, &[chunk(0, None, "current")], &metadata)
+                .unwrap();
+        }
+        rig.conn
+            .execute("UPDATE sources SET license_expires_at = '2000-01-01'", [])
+            .unwrap();
+
+        assert_license_refused(
+            rig.store
+                .publish_generation_with_sync_checked(
+                    &src,
+                    &[chunk(0, None, "must not publish")],
+                    &metadata,
+                    Some(saved.generation),
+                )
+                .unwrap_err(),
+            LicenseStatus::Expired,
+        );
+        let (status, active, chunks, _) = gate_snapshot(&rig.conn);
+        assert_eq!(status, "expired");
+        assert_eq!(active, 0);
+        assert_eq!(chunks, 1);
+        let text: String = rig
+            .conn
+            .query_row("SELECT text FROM chunks", [], |r| r.get(0))
+            .unwrap();
+        assert!(!text.contains("must not publish"));
+        assert_one_expiry_audit(&rig.conn);
+    }
+}
+
+#[test]
+fn expiry_takes_precedence_over_pending_review_in_publish_and_unchanged_sync() {
+    let run_case = |unchanged: bool, expires_at: &str| {
+        let rig = rig();
+        let src = source(LicenseStatus::ApprovedIndex);
+        let metadata = devdocs_store::SyncMetadata {
+            checked_at: OffsetDateTime::now_utc(),
+            fingerprint: [7; 32],
+            root_etag: None,
+            generation: 0,
+        };
+        rig.store
+            .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+            .unwrap();
+        let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+        set_row_status(&rig.conn, &src.version, "pending_review");
+        rig.conn
+            .execute("UPDATE sources SET license_expires_at = ?1", [expires_at])
+            .unwrap();
+        let err = if unchanged {
+            rig.store
+                .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+                .unwrap_err()
+        } else {
+            rig.store
+                .publish_generation_with_sync_checked(
+                    &src,
+                    &[chunk(0, None, "must not publish")],
+                    &metadata,
+                    Some(saved.generation),
+                )
+                .unwrap_err()
+        };
+        (rig, err)
+    };
+
+    for unchanged in [false, true] {
+        // Passed expiry on a `pending_review` row flips to `expired` and withdraws.
+        let (expired_rig, err) = run_case(unchanged, "2000-01-01");
+        assert_license_refused(err, LicenseStatus::Expired);
+        let (status, active, _, _) = gate_snapshot(&expired_rig.conn);
+        assert_eq!(status, "expired");
+        assert_eq!(active, 0);
+        assert_one_expiry_audit(&expired_rig.conn);
+
+        // Future expiry on a `pending_review` row refuses with `pending_review` and writes nothing.
+        let (future_rig, err) = run_case(unchanged, "2999-01-01");
+        assert_license_refused(err, LicenseStatus::PendingReview);
+        let (status, active, _, _) = gate_snapshot(&future_rig.conn);
+        assert_eq!(status, "pending_review");
+        assert_eq!(active, 1);
+    }
+}
+
+#[test]
+fn query_activity_tracks_only_the_most_recent_library_timestamp() {
+    let rig = rig();
+    let now = OffsetDateTime::now_utc();
+    rig.store.record_library_query_at("Next.js", now).unwrap();
+    rig.store
+        .record_library_query_at("next.js", now - time::Duration::days(60))
+        .unwrap();
+    assert!(
+        rig.store
+            .is_library_recently_queried("NEXT.JS", 30)
+            .unwrap()
+    );
+    assert!(!rig.store.is_library_recently_queried("other", 30).unwrap());
+}
+
+#[test]
+fn refresh_due_uses_last_successful_check_before_content_fetch_time() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    rig.store
+        .publish_generation(&src, &[chunk(0, None, "body")])
+        .unwrap();
+    let entry = rig.store.list_corpus().unwrap().remove(0);
+    assert!(rig.store.is_sync_due(&entry, 30).unwrap());
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [3; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "body")], &metadata)
+        .unwrap();
+    assert!(!rig.store.is_sync_due(&entry, 30).unwrap());
+    assert!(rig.store.is_sync_due(&entry, 0).unwrap());
+}
+
+#[test]
+fn zero_day_refresh_is_due_even_when_check_time_is_ahead_of_the_clock() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc() + time::Duration::days(1),
+        fingerprint: [5; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "body")], &metadata)
+        .unwrap();
+    let entry = rig.store.list_corpus().unwrap().remove(0);
+    assert!(rig.store.is_sync_due(&entry, 0).unwrap());
+    assert!(!rig.store.is_sync_due(&entry, 1).unwrap());
+}
+
+#[test]
+fn inactive_source_is_due_even_after_a_recent_successful_check() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [4; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "body")], &metadata)
+        .unwrap();
+    let entry = rig.store.list_corpus().unwrap().remove(0);
+    assert!(!rig.store.is_sync_due(&entry, 30).unwrap());
+    rig.conn
+        .execute("UPDATE sources SET active = 0", [])
+        .unwrap();
+    assert!(rig.store.is_sync_due(&entry, 30).unwrap());
+}
+
+#[test]
+fn unchanged_sync_seeds_expiry_and_preserves_stored_authority() {
+    use devdocs_store::SyncMetadata;
+    let rig = rig();
+    let mut src = source(LicenseStatus::ApprovedIndex);
+    let metadata = SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [9; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "body")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    src.license_expires_at = Some("2000-01-01".to_owned());
+    assert!(matches!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint),
+        Err(devdocs_store::StoreError::ConfiguredExpiryPassed { .. })
+    ));
+    assert_eq!(rig.store.sync_metadata(&src).unwrap().unwrap(), saved);
+    src.license_expires_at = Some("2099-01-01".to_owned());
+    assert_eq!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+            .unwrap(),
+        Some(LicenseStatus::ApprovedIndex)
+    );
+    let expiry = || {
+        rig.conn
+            .query_row("SELECT license_expires_at FROM sources", [], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(expiry().as_deref(), Some("2099-01-01"));
+    src.license_expires_at = Some("2098-01-01".to_owned());
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    assert_eq!(
+        rig.store
+            .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+            .unwrap(),
+        Some(LicenseStatus::ApprovedIndex)
+    );
+    assert_eq!(expiry().as_deref(), Some("2099-01-01"));
+}
+
+#[test]
+fn unchanged_sync_returns_observed_license_status_after_upgrade() {
+    let rig = rig();
+    let src = source(LicenseStatus::ApprovedIndex);
+    let metadata = devdocs_store::SyncMetadata {
+        checked_at: OffsetDateTime::now_utc(),
+        fingerprint: [7; 32],
+        root_etag: None,
+        generation: 0,
+    };
+    rig.store
+        .publish_generation_with_sync(&src, &[chunk(0, None, "original")], &metadata)
+        .unwrap();
+    let saved = rig.store.sync_metadata(&src).unwrap().unwrap();
+    rig.store
+        .transition_license(&src.library, LicenseStatus::ApprovedEmbed, "op", None, None)
+        .unwrap();
+
+    let observed = rig
+        .store
+        .record_unchanged_sync(&src, &saved, &saved.fingerprint)
+        .unwrap();
+    assert_eq!(observed, Some(LicenseStatus::ApprovedEmbed));
+}
+
+#[test]
+fn root_validators_are_isolated_for_sources_with_distinct_queries() {
+    let rig = rig();
+    let mut first = source(LicenseStatus::ApprovedIndex);
+    first.origin_url = url::Url::parse("https://example.test/docs?key=private-value-one").unwrap();
+    let mut second = first.clone();
+    second.origin_url = url::Url::parse("https://example.test/docs?key=private-value-two").unwrap();
+    for (record, tag) in [(&first, "first"), (&second, "second")] {
+        let metadata = devdocs_store::SyncMetadata {
+            checked_at: OffsetDateTime::now_utc(),
+            fingerprint: [8; 32],
+            root_etag: Some(tag.to_owned()),
+            generation: 0,
+        };
+        rig.store
+            .publish_generation_with_sync(record, &[chunk(0, None, "body")], &metadata)
+            .unwrap();
+    }
+    assert_eq!(
+        rig.store
+            .sync_metadata(&first)
+            .unwrap()
+            .unwrap()
+            .root_etag
+            .as_deref(),
+        Some("first")
+    );
+    assert_eq!(
+        rig.store
+            .sync_metadata(&second)
+            .unwrap()
+            .unwrap()
+            .root_etag
+            .as_deref(),
+        Some("second")
+    );
+    let keys: Vec<String> = rig
+        .conn
+        .prepare("SELECT url FROM sync_etags ORDER BY source_id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(keys, ["root", "root"]);
+}
+
 #[cfg(feature = "embeddings")]
 #[test]
 fn embeddings_round_trip_and_replace_atomically() {
@@ -1765,5 +2354,109 @@ fn embedding_license_check_withdraws_all_versions_only_for_terminal_states() {
     assert_eq!(
         rig.store.license_states("next.js").unwrap(),
         vec![LicenseStatus::Denied]
+    );
+}
+
+#[test]
+fn sync_operations_preserve_exact_case_variant_source_identities() {
+    use devdocs_model::CorpusEntry;
+    use devdocs_store::{GenerationGuard, SyncMetadata};
+
+    let rig = rig();
+    let mut upper = source(LicenseStatus::ApprovedIndex);
+    upper.library = "Acme".to_owned();
+    let mut lower = upper.clone();
+    lower.library = "acme".to_owned();
+
+    let old_time = OffsetDateTime::now_utc() - time::Duration::days(60);
+    let recent_time = OffsetDateTime::now_utc();
+    let upper_meta = SyncMetadata {
+        checked_at: old_time,
+        fingerprint: [1; 32],
+        root_etag: Some("upper".to_owned()),
+        generation: 0,
+    };
+    let lower_meta = SyncMetadata {
+        checked_at: recent_time,
+        fingerprint: [2; 32],
+        root_etag: Some("lower".to_owned()),
+        generation: 0,
+    };
+
+    rig.store
+        .publish_generation_with_sync(&upper, &[chunk(0, None, "upper body")], &upper_meta)
+        .unwrap();
+    rig.store
+        .publish_generation_with_sync(&lower, &[chunk(0, None, "lower body")], &lower_meta)
+        .unwrap();
+
+    assert_eq!(rig.store.source_generation(&upper).unwrap(), Some(0));
+    assert_eq!(rig.store.source_generation(&lower).unwrap(), Some(0));
+
+    let saved_upper = rig.store.sync_metadata(&upper).unwrap().unwrap();
+    let saved_lower = rig.store.sync_metadata(&lower).unwrap().unwrap();
+    assert_eq!(saved_upper.fingerprint, [1; 32]);
+    assert_eq!(saved_upper.root_etag.as_deref(), Some("upper"));
+    assert_eq!(saved_lower.fingerprint, [2; 32]);
+    assert_eq!(saved_lower.root_etag.as_deref(), Some("lower"));
+
+    let entry_for = |library: &str| CorpusEntry {
+        library: library.to_owned(),
+        version: upper.version.clone(),
+        kind: upper.kind.as_str().to_owned(),
+        origin_url: upper.origin_url.to_string(),
+        commit_sha: None,
+    };
+    assert!(rig.store.is_sync_due(&entry_for("Acme"), 30).unwrap());
+    assert!(!rig.store.is_sync_due(&entry_for("acme"), 30).unwrap());
+
+    let next_upper = SyncMetadata {
+        checked_at: recent_time,
+        fingerprint: [1; 32],
+        root_etag: Some("upper-next".to_owned()),
+        generation: saved_upper.generation,
+    };
+    assert!(
+        rig.store
+            .record_unchanged_sync(&upper, &next_upper, &[1; 32])
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(rig.store.source_generation(&upper).unwrap(), Some(1));
+    assert_eq!(rig.store.source_generation(&lower).unwrap(), Some(0));
+
+    let next_lower = SyncMetadata {
+        checked_at: recent_time,
+        fingerprint: [3; 32],
+        root_etag: Some("lower-next".to_owned()),
+        generation: saved_lower.generation,
+    };
+    rig.store
+        .publish_synced_generation(
+            &lower,
+            &[chunk(0, None, "lower updated")],
+            &next_lower,
+            GenerationGuard::Exact(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(rig.store.source_generation(&upper).unwrap(), Some(1));
+    assert_eq!(rig.store.source_generation(&lower).unwrap(), Some(1));
+    assert_eq!(
+        rig.store
+            .sync_metadata(&upper)
+            .unwrap()
+            .unwrap()
+            .root_etag
+            .as_deref(),
+        Some("upper-next")
+    );
+    assert_eq!(
+        rig.store
+            .sync_metadata(&lower)
+            .unwrap()
+            .unwrap()
+            .root_etag
+            .as_deref(),
+        Some("lower-next")
     );
 }

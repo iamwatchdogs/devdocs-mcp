@@ -19,6 +19,13 @@ pub fn canonical_body(body: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// SHA-256 of raw bytes without line-ending canonicalization.
+#[must_use]
+pub fn raw_content_hash(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    Sha256::digest(bytes).into()
+}
+
 /// SHA-256 of the canonical body — the value stored in
 /// `chunks.content_hash`.
 ///
@@ -26,9 +33,8 @@ pub fn canonical_body(body: &str) -> std::borrow::Cow<'_, str> {
 /// prepended later, when the stored `text` is assembled.
 #[must_use]
 pub fn content_hash(body: &str) -> [u8; 32] {
-    use sha2::Digest;
     let canonical = canonical_body(body);
-    Sha256::digest(canonical.as_bytes()).into()
+    raw_content_hash(canonical.as_bytes())
 }
 
 /// blake3 of the canonical body, the in-memory prefilter hash for the ingest

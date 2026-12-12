@@ -3,7 +3,7 @@ type: guide
 title: Data Model
 description: The complete SQLite schema for devdocs, the FTS5 configuration, the migration system, and the hashing policy. Targets SQLite 3.54 bundled in rusqlite 0.41.
 tags: [devdocs, sqlite, fts5, schema, migrations]
-timestamp: 2026-12-01T00:00:00Z
+timestamp: 2026-12-12T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -124,6 +124,14 @@ CREATE TABLE session_trajectory (
 ```
 
 `session_trajectory` keeps the served chunk ids and cascades when a chunk is deleted. Migration `0007_session_hashes.sql` adds `session_hashes`, keyed by session and SHA-256 hash, and backfills it from the existing trajectory. It records canonical chunk-body hashes and non-empty rendered snippet hashes. These rows survive chunk replacement, so a later ingest cannot erase session history. Since older rows do not contain the snippets already served, the migration also marks those session IDs in `session_legacy`; those sessions must use a new ID. Migration `0008_search_revision.sql` increments a revision when source, chunk, or symbol rows change. Session searches compare this revision and their session history before they claim results. Neither table has a TTL or eviction; a prune command is future work. The serving contract is in docs/implementation/08 §Session dedup.
+
+## Sync metadata (migrations 0010 and 0011)
+
+Early sync builds used versions 9 and 10 before migration 0009 added vector storage. The migration runner checks the sync tables, generation column, and validator triggers under the write lock. For either early schema it creates the missing vector table and keeps the sync data. A version 9 sync database then runs the root validator migration.
+
+`sync_state` stores the last successful check and the 32-byte corpus fingerprint for each source. `sync_etags` stores one root validator per source ID under the fixed key `root`; it does not store the requested URL as a key. Each source ID identifies its complete root URL, including its query. Migration `0011_root_etag.sql` keeps only the prior validator whose URL exactly matches that source and replaces its URL key with `root`. Insert and update guards reject other keys, including writes from older binaries. Both are tied to the source row; no response body is stored. A source generation counter starts at zero and advances when an existing source is republished or an unchanged check succeeds. An unchanged check compares the generation and fingerprint inside a transaction and rechecks license state before it updates the metadata. It does not replace chunks, but it invalidates a checked publish that observed the previous generation. A fresh publish writes the metadata with the chunks in the same transaction. A publish without metadata removes the old metadata.
+
+`library_activity` stores the most recent query time per library. It stores no query text or session ID. Refresh policy determines the activity window (docs/implementation/07 §Refresh policy).
 
 ## License-gate state (migration 0004)
 

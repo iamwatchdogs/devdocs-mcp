@@ -237,3 +237,110 @@ async fn get_serves_an_ipv6_literal_url() {
     let (body, _) = test_guard(1024, 5_000, 3).get(&url).await.unwrap();
     assert_eq!(body.as_ref(), b"ipv6 body");
 }
+
+#[tokio::test]
+async fn conditional_get_sends_the_entity_tag_and_accepts_not_modified() {
+    use wiremock::matchers::header;
+
+    let server = MockServer::start().await;
+    Mock::given(path("/llms.txt"))
+        .and(header("if-none-match", "W/\"version-1\""))
+        .respond_with(ResponseTemplate::new(304).insert_header("ETag", "W/\"version-1\""))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let result = test_guard(1024, 5_000, 3)
+        .get_conditional(&url, Some("W/\"version-1\""))
+        .await
+        .unwrap();
+    assert_eq!(result.status.as_u16(), 304);
+    assert_eq!(result.etag.as_deref(), Some("W/\"version-1\""));
+    assert!(result.body.is_empty());
+}
+
+#[tokio::test]
+async fn conditional_validator_is_not_forwarded_to_redirect_target() {
+    use wiremock::matchers::header_exists;
+
+    let server = MockServer::start().await;
+    Mock::given(path("/old"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "new"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/new"))
+        .and(header_exists("if-none-match"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    mount_ok(&server, "/new", "new content").await;
+    let url = url::Url::parse(&format!("{}/old", server.uri())).unwrap();
+    let result = test_guard(1024, 5_000, 3)
+        .get_conditional(&url, Some("\"old\""))
+        .await
+        .unwrap();
+    assert_eq!(result.url.path(), "/new");
+    assert_eq!(result.body.as_ref(), b"new content");
+}
+
+#[tokio::test]
+async fn conditional_redirects_share_the_full_chain_limit() {
+    let server = MockServer::start().await;
+    mount_redirect(&server, "/a", "/b").await;
+    mount_redirect(&server, "/b", "/c").await;
+    mount_ok(&server, "/c", "final").await;
+    let url = url::Url::parse(&format!("{}/a", server.uri())).unwrap();
+    for limit in [0, 1] {
+        let error = test_guard(1024, 5_000, limit)
+            .get_conditional(&url, Some("\"old\""))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, GuardError::RedirectLimit { limit: n, .. } if n == limit));
+    }
+    let result = test_guard(1024, 5_000, 2)
+        .get_conditional(&url, Some("\"old\""))
+        .await
+        .unwrap();
+    assert_eq!(result.url.path(), "/c");
+}
+
+#[tokio::test]
+async fn conditional_redirect_rechecks_the_received_target() {
+    let server = MockServer::start().await;
+    mount_redirect(&server, "/old", "https://203.0.113.9/llms.txt").await;
+    let url = url::Url::parse(&format!("{}/old", server.uri())).unwrap();
+    let error = test_guard(1024, 5_000, 3)
+        .get_conditional(&url, Some("\"old\""))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, GuardError::BlockedAddress { .. }));
+}
+
+#[tokio::test]
+async fn invalid_etag_omits_if_none_match_and_rejects_unsolicited_not_modified() {
+    use wiremock::matchers::header_exists;
+
+    let server = MockServer::start().await;
+    Mock::given(path("/llms.txt"))
+        .and(header_exists("if-none-match"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(path("/llms.txt"))
+        .respond_with(ResponseTemplate::new(304))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let error = test_guard(1024, 5_000, 3)
+        .get_conditional(&url, Some("bad\netag"))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        GuardError::Http { status, .. } if status == reqwest::StatusCode::NOT_MODIFIED
+    ));
+}

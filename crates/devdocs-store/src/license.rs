@@ -22,6 +22,61 @@ const AUTO_EXPIRY_OPERATOR: &str = "auto:expiry";
 /// (docs/implementation/09 §License gate enforcement points).
 pub(crate) const AUTO_WITHDRAW_OPERATOR: &str = "auto:withdraw";
 
+pub(crate) fn withdraw_expired_library(
+    tx: &rusqlite::Transaction<'_>,
+    library: &str,
+) -> Result<bool, StoreError> {
+    let now = devdocs_model::now_rfc3339();
+    let expired = Store::sweep_expired_in(tx, &now, Some(library))? > 0;
+    if expired {
+        tx.execute(
+            "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
+            [library],
+        )?;
+    }
+    Ok(expired)
+}
+
+pub(crate) fn deactivate_terminal(
+    tx: &rusqlite::Transaction<'_>,
+    library: &str,
+    stored: &[LicenseStatus],
+) -> Result<Option<LicenseStatus>, StoreError> {
+    let terminal = stored.iter().copied().find(|state| state.is_terminal());
+    if terminal.is_some() {
+        tx.execute(
+            "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
+            params![library],
+        )?;
+    }
+    Ok(terminal)
+}
+
+/// Enforces the library-wide license gate inside a write transaction
+/// (docs/implementation/09 §License gate enforcement points, point 2).
+pub(crate) fn enforce_library_gate<'conn>(
+    tx: rusqlite::Transaction<'conn>,
+    library: &str,
+) -> Result<(rusqlite::Transaction<'conn>, Vec<LicenseStatus>), StoreError> {
+    let stored = read_license_states(&tx, library)?;
+    if let Some(terminal) = deactivate_terminal(&tx, library, &stored)? {
+        tx.commit().map_err(StoreError::Sql)?;
+        return Err(StoreError::LicenseNotApproved { status: terminal });
+    }
+    if withdraw_expired_library(&tx, library)? {
+        tx.commit().map_err(StoreError::Sql)?;
+        return Err(StoreError::LicenseNotApproved {
+            status: LicenseStatus::Expired,
+        });
+    }
+    if stored.contains(&LicenseStatus::PendingReview) {
+        return Err(StoreError::LicenseNotApproved {
+            status: LicenseStatus::PendingReview,
+        });
+    }
+    Ok((tx, stored))
+}
+
 impl Store {
     /// Moves every source row of `library` to the license state `to` and
     /// appends one audit line to `meta`. One transaction: load the current

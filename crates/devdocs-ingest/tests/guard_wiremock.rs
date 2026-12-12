@@ -264,7 +264,11 @@ async fn conditional_validator_is_not_forwarded_to_redirect_target() {
     use wiremock::matchers::header_exists;
 
     let server = MockServer::start().await;
-    mount_redirect(&server, "/old", "/new").await;
+    Mock::given(path("/old"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "new"))
+        .expect(1)
+        .mount(&server)
+        .await;
     Mock::given(path("/new"))
         .and(header_exists("if-none-match"))
         .respond_with(ResponseTemplate::new(500))
@@ -279,4 +283,37 @@ async fn conditional_validator_is_not_forwarded_to_redirect_target() {
         .unwrap();
     assert_eq!(result.url.path(), "/new");
     assert_eq!(result.body.as_ref(), b"new content");
+}
+
+#[tokio::test]
+async fn conditional_redirects_share_the_full_chain_limit() {
+    let server = MockServer::start().await;
+    mount_redirect(&server, "/a", "/b").await;
+    mount_redirect(&server, "/b", "/c").await;
+    mount_ok(&server, "/c", "final").await;
+    let url = url::Url::parse(&format!("{}/a", server.uri())).unwrap();
+    for limit in [0, 1] {
+        let error = test_guard(1024, 5_000, limit)
+            .get_conditional(&url, Some("\"old\""))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, GuardError::RedirectLimit { limit: n, .. } if n == limit));
+    }
+    let result = test_guard(1024, 5_000, 2)
+        .get_conditional(&url, Some("\"old\""))
+        .await
+        .unwrap();
+    assert_eq!(result.url.path(), "/c");
+}
+
+#[tokio::test]
+async fn conditional_redirect_rechecks_the_received_target() {
+    let server = MockServer::start().await;
+    mount_redirect(&server, "/old", "https://203.0.113.9/llms.txt").await;
+    let url = url::Url::parse(&format!("{}/old", server.uri())).unwrap();
+    let error = test_guard(1024, 5_000, 3)
+        .get_conditional(&url, Some("\"old\""))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, GuardError::BlockedAddress { .. }));
 }

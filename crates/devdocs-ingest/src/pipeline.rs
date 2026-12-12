@@ -1172,19 +1172,22 @@ struct FinishArgs<'a> {
     deadline: tokio::time::Instant,
 }
 
-fn hash_corpus(docs: &[PageDocument], settings: &str) -> ([u8; 32], bool) {
-    let mut input = format!(
-        "corpus-fingerprint-v2\n{}\n{}\n",
-        env!("CARGO_PKG_VERSION"),
-        settings
-    );
-    let mut sensitive_location = false;
-    for doc in docs {
-        sensitive_location |=
-            devdocs_model::redaction::redact(&crate::text::strip_ansi(&doc.path)) != doc.path;
-        sensitive_location |= doc.page_url.as_ref().is_some_and(|url| {
+fn has_sensitive_location(doc: &PageDocument) -> bool {
+    devdocs_model::redaction::redact(&crate::text::strip_ansi(&doc.path)) != doc.path
+        || doc.page_url.as_ref().is_some_and(|url| {
             devdocs_model::redaction::redact(&crate::text::strip_ansi(url)) != *url
-        });
+        })
+}
+
+fn hash_corpus(docs: &[PageDocument], settings: &str) -> ([u8; 32], bool) {
+    let sensitive_location = docs.iter().any(has_sensitive_location);
+    let domain = if sensitive_location {
+        "corpus-fingerprint-v3-sensitive"
+    } else {
+        "corpus-fingerprint-v3"
+    };
+    let mut input = format!("{domain}\n{}\n{}\n", env!("CARGO_PKG_VERSION"), settings);
+    for doc in docs {
         // Escape locations so hash normalization cannot change their identity.
         for (field, location) in [(&doc.path, true), (&doc.body, false)] {
             use std::fmt::Write as _;
@@ -2194,5 +2197,30 @@ mod tests {
             most_specific_scope(&scopes, &url("/elsewhere/page.md")),
             Some(0)
         );
+    }
+
+    #[test]
+    fn hash_corpus_separates_sensitive_locations_from_literal_redaction_markers() {
+        let token_doc = PageDocument {
+            path: "https://example.com/docs?token=ghp_123456789012345678901234567890123456"
+                .to_owned(),
+            body: "# Doc\n\nBody\n".to_owned(),
+            page_url: Some(
+                "https://example.com/docs?token=ghp_123456789012345678901234567890123456"
+                    .to_owned(),
+            ),
+        };
+        let literal_doc = PageDocument {
+            path: "https://example.com/docs?token=[REDACTED:github_token]".to_owned(),
+            body: "# Doc\n\nBody\n".to_owned(),
+            page_url: Some("https://example.com/docs?token=[REDACTED:github_token]".to_owned()),
+        };
+
+        let (token_hash, token_sensitive) = hash_corpus(&[token_doc], "settings");
+        let (literal_hash, literal_sensitive) = hash_corpus(&[literal_doc], "settings");
+
+        assert!(token_sensitive);
+        assert!(!literal_sensitive);
+        assert_ne!(token_hash, literal_hash);
     }
 }

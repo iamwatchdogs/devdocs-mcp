@@ -993,12 +993,14 @@ fn publish_keeps_the_stored_status_while_it_is_non_terminal() {
 
     // A stale record at the snippet stage republishes over the
     // non-terminal index-stage stored state; the stored status survives.
-    rig.store
-        .publish_generation(
+    let published = rig
+        .store
+        .publish_generation_reporting_license(
             &source(LicenseStatus::ApprovedSnippet),
             &[chunk(0, None, "the republished generation.")],
         )
         .unwrap();
+    assert_eq!(published, LicenseStatus::ApprovedIndex);
     let (status, active): (String, i64) = rig
         .conn
         .query_row(
@@ -1136,6 +1138,40 @@ fn publish_proceeds_and_the_stored_statuses_persist() {
     );
 }
 
+#[test]
+fn case_distinct_target_uses_library_floor_and_reports_inserted_status() {
+    let rig = rig();
+    let mut higher = source(LicenseStatus::ApprovedEmbed);
+    higher.library = "NEXT.JS".to_owned();
+    rig.store.publish_generation(&higher, &[]).unwrap();
+    let mut lower = source(LicenseStatus::ApprovedIndex);
+    lower.version = "older".to_owned();
+    rig.store.publish_generation(&lower, &[]).unwrap();
+    // Set the floor after inserting both versions, as approval is library-wide.
+    rig.conn
+        .execute(
+            "UPDATE sources SET license_status = 'approved_index' WHERE version = 'older'",
+            [],
+        )
+        .unwrap();
+
+    let incoming = source(LicenseStatus::ApprovedEmbed);
+    let status = rig
+        .store
+        .publish_generation_reporting_license(&incoming, &[])
+        .unwrap();
+    assert_eq!(status, LicenseStatus::ApprovedIndex);
+    let actual: String = rig
+        .conn
+        .query_row(
+            "SELECT license_status FROM sources WHERE library = ?1 AND version = ?2",
+            [&incoming.library, &incoming.version],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(actual, "approved_index");
+}
+
 /// The operator advances the library while a new version's fetch is in
 /// flight: the in-flight record still carries the gate-time index
 /// snapshot, but the new row lands at the library's advanced floor —
@@ -1162,9 +1198,11 @@ fn a_new_version_lands_at_the_library_floor_after_a_mid_fetch_advance() {
     let mut fresh = source(LicenseStatus::ApprovedIndex);
     fresh.version = "17.0.0".to_owned();
     fresh.origin_url = Url::parse("https://example.test/next/llms-17.txt").unwrap();
-    rig.store
-        .publish_generation(&fresh, &[chunk(0, None, "the v17 generation.")])
+    let published = rig
+        .store
+        .publish_generation_reporting_license(&fresh, &[chunk(0, None, "the v17 generation.")])
         .unwrap();
+    assert_eq!(published, LicenseStatus::ApprovedEmbed);
 
     let status: String = rig
         .conn

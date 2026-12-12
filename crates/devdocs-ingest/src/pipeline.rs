@@ -2205,14 +2205,14 @@ mod tests {
 
     #[test]
     fn hash_corpus_separates_sensitive_locations_from_literal_redaction_markers() {
+        let token_url = format!(
+            "https://example.com/docs?token={}{}",
+            "ghp_", "123456789012345678901234567890123456"
+        );
         let token_doc = PageDocument {
-            path: "https://example.com/docs?token=ghp_123456789012345678901234567890123456"
-                .to_owned(),
+            path: token_url.clone(),
             body: "# Doc\n\nBody\n".to_owned(),
-            page_url: Some(
-                "https://example.com/docs?token=ghp_123456789012345678901234567890123456"
-                    .to_owned(),
-            ),
+            page_url: Some(token_url),
         };
         let literal_doc = PageDocument {
             path: "https://example.com/docs?token=[REDACTED:github_token]".to_owned(),

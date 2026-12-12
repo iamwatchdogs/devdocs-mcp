@@ -1915,4 +1915,26 @@ mod tests {
         assert_eq!(report.results[0].library, "Acme");
         assert_eq!(report.results[0].status, "current");
     }
+
+    #[test]
+    fn run_add_inner_refuses_when_resolved_name_differs_from_expected_sync_name() {
+        let config = config_with_acme();
+        let err = super::run_add_inner(
+            &config,
+            "https://docs.acme.test/llms.txt",
+            None,
+            None,
+            None,
+            None,
+            super::AddMode::Sync {
+                expected_name: "beta",
+            },
+        )
+        .unwrap_err()
+        .into_error();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref key_path, ref reason } if key_path == "sources.acme.url" && reason.contains("does not match requested `beta`")),
+            "unexpected error: {err:?}"
+        );
+    }
 }

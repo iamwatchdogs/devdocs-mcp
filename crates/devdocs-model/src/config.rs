@@ -788,6 +788,27 @@ impl Config {
         validate_sources(&self.sources)
     }
 
+    /// Finds the unique registry entry whose parsed URL matches `url`.
+    ///
+    /// # Errors
+    /// [`Error::ConfigInvalid`] when any entry carries an unparsable URL or
+    /// two entries share `url`.
+    pub fn source_by_url(&self, url: &url::Url) -> Result<Option<(&str, &SourceConfig)>, Error> {
+        let mut matched: Option<(&str, &SourceConfig)> = None;
+        for (name, entry) in &self.sources {
+            let Some(candidate) = entry.parsed_url(&format!("sources.{name}"))? else {
+                continue;
+            };
+            if candidate.as_str() == url.as_str() {
+                if let Some((first, _)) = matched {
+                    return Err(duplicate_url_error(name, first, url));
+                }
+                matched = Some((name.as_str(), entry));
+            }
+        }
+        Ok(matched)
+    }
+
     /// Load the configuration from one file layer alone: no user config,
     /// no `DEVDOCS_*` env layer, no overrides — the remaining holes fill
     /// from the built-in defaults. No environment value can abort the
@@ -916,6 +937,13 @@ impl Config {
     }
 }
 
+fn duplicate_url_error(name: &str, existing: &str, url: &url::Url) -> Error {
+    Error::ConfigInvalid {
+        key_path: format!("sources.{name}.url"),
+        reason: format!("duplicates sources.{existing}.url ({url})"),
+    }
+}
+
 fn validate_sources(sources: &BTreeMap<String, SourceConfig>) -> Result<(), Error> {
     let mut seen_urls: BTreeMap<String, String> = BTreeMap::new();
     for (name, source) in sources {
@@ -923,10 +951,7 @@ fn validate_sources(sources: &BTreeMap<String, SourceConfig>) -> Result<(), Erro
         if let Some(url) = source.parsed_url(&key)?
             && let Some(existing) = seen_urls.insert(url.as_str().to_owned(), name.clone())
         {
-            return Err(Error::ConfigInvalid {
-                key_path: format!("{key}.url"),
-                reason: format!("duplicates sources.{existing}.url ({url})"),
-            });
+            return Err(duplicate_url_error(name, &existing, &url));
         }
         source.parsed_expires(&key)?;
     }

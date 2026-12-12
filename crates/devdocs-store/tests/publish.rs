@@ -2420,6 +2420,7 @@ fn sync_operations_preserve_exact_case_variant_source_identities() {
         rig.store
             .record_unchanged_sync(&upper, &next_upper, &[1; 32])
             .unwrap()
+            .is_some()
     );
     assert_eq!(rig.store.source_generation(&upper).unwrap(), Some(1));
     assert_eq!(rig.store.source_generation(&lower).unwrap(), Some(0));

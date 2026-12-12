@@ -131,6 +131,28 @@ fn run(
 }
 
 #[test]
+fn sessionless_search_returns_promptly_while_another_writer_holds_the_wal_lock() {
+    use std::time::{Duration, Instant};
+
+    const SEARCH_LIMIT: Duration = Duration::from_secs(1);
+    let (dir, store, _) = routing_store(1);
+    let writer = Connection::open(dir.path().join("docs.db")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let plan = session_plan(8, None, None);
+
+    let start = Instant::now();
+    let page = run(&store, dir.path(), "routing", &plan);
+    let elapsed = start.elapsed();
+    assert_eq!(page.results.len(), 1);
+    assert!(elapsed < SEARCH_LIMIT, "search took {elapsed:?}");
+    assert!(!store.is_library_recently_queried("acme", 30).unwrap());
+
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(run(&store, dir.path(), "routing", &plan).results.len(), 1);
+    assert!(store.is_library_recently_queried("acme", 30).unwrap());
+}
+
+#[test]
 fn activity_write_failure_does_not_discard_a_claimed_session_page() {
     let (dir, store, _) = routing_store(1);
     let conn = Connection::open(dir.path().join("docs.db")).unwrap();

@@ -1,6 +1,6 @@
 //! Durable refresh metadata for published source generations.
 
-use devdocs_model::{CorpusEntry, SourceRecord};
+use devdocs_model::{CorpusEntry, LicenseStatus, SourceRecord};
 use rusqlite::{OptionalExtension, params};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -121,30 +121,47 @@ impl Store {
     }
 
     /// Records an unchanged check only if the observed generation and license remain valid.
-    /// Returns false when another publish won the race.
+    /// Returns the accepted row's license status, or `None` when another publish won the race.
     pub fn record_unchanged_sync(
         &self,
         src: &SourceRecord,
         metadata: &SyncMetadata,
         expected_fingerprint: &[u8; 32],
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Option<LicenseStatus>, StoreError> {
         if &metadata.fingerprint != expected_fingerprint {
-            return Ok(false);
+            return Ok(None);
         }
         let mut conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (tx, _states) = crate::license::enforce_library_gate(tx, &src.library)?;
         let Some(id) = source_id(&tx, src)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let matches: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sources src JOIN sync_state s ON s.source_id = src.source_id WHERE src.source_id = ?1 AND src.active = 1 AND src.generation = ?2 AND s.fingerprint = ?3)", params![id, metadata.generation, &expected_fingerprint[..]], |r| r.get(0))?;
-        if !matches {
-            return Ok(false);
-        }
+        let status_raw: Option<String> = tx
+            .query_row(
+                "SELECT src.license_status FROM sources src \
+                 JOIN sync_state s ON s.source_id = src.source_id \
+                 WHERE src.source_id = ?1 AND src.active = 1 \
+                 AND src.generation = ?2 AND s.fingerprint = ?3",
+                params![id, metadata.generation, &expected_fingerprint[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(status_raw) = status_raw else {
+            return Ok(None);
+        };
+        let Some(status) = LicenseStatus::parse(&status_raw) else {
+            return Err(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                format!("unknown license status {status_raw:?}").into(),
+            )
+            .into());
+        };
         crate::publish::refuse_passed_configured_seed(&tx, src)?;
         write_unchanged_source(&tx, id, src, metadata)?;
         tx.commit()?;
-        Ok(true)
+        Ok(Some(status))
     }
 
     /// Records a library query without retaining the query text or session.

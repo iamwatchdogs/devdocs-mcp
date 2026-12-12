@@ -486,3 +486,85 @@ async fn replay_ignores_invalid_etag_and_subsequent_sync_sends_unconditional_req
         "invalid fixture etag must not be sent as If-None-Match"
     );
 }
+
+#[tokio::test]
+async fn sync_reports_license_status_observed_after_fetch_change() {
+    struct TransitionOnFetch {
+        store: Arc<devdocs_store::Store>,
+        to: devdocs_model::LicenseStatus,
+        body: &'static str,
+    }
+
+    impl wiremock::Respond for TransitionOnFetch {
+        fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+            self.store
+                .transition_license("acme", self.to, "op", None, None)
+                .unwrap();
+            ResponseTemplate::new(200).set_body_string(self.body)
+        }
+    }
+
+    let server = MockServer::start().await;
+    mount_ok(&server, "/llms.txt", INDEX).await;
+    let initial = Mock::given(path("/intro.md"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(INTRO))
+        .mount_as_scoped(&server)
+        .await;
+
+    let index_url = url::Url::parse(&format!("{}/llms.txt", server.uri())).unwrap();
+    let config = config(index_url.as_str());
+    let guard = test_guard(&config);
+    let (_db, store) = store();
+    let job = IngestJob::new(&config, &guard, None);
+    let first = job
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(
+        first.license_status,
+        devdocs_model::LicenseStatus::ApprovedIndex
+    );
+
+    // Unchanged corpus: transition happens mid-fetch, after `grant` was read.
+    drop(initial);
+    let unchanged_hook = Mock::given(path("/intro.md"))
+        .respond_with(TransitionOnFetch {
+            store: Arc::clone(&store),
+            to: devdocs_model::LicenseStatus::ApprovedEmbed,
+            body: INTRO,
+        })
+        .mount_as_scoped(&server)
+        .await;
+    let unchanged = job
+        .clone()
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(unchanged.events.unchanged_sources, 1);
+    assert_eq!(
+        unchanged.license_status,
+        devdocs_model::LicenseStatus::ApprovedEmbed
+    );
+
+    // Changed corpus: transition happens mid-fetch before publish commits.
+    drop(unchanged_hook);
+    let _changed_hook = Mock::given(path("/intro.md"))
+        .respond_with(TransitionOnFetch {
+            store: Arc::clone(&store),
+            to: devdocs_model::LicenseStatus::ApprovedCache,
+            body: "# Intro\n\nUpdated body during fetch.\n",
+        })
+        .mount_as_scoped(&server)
+        .await;
+    let changed = job
+        .with_sync()
+        .run(Arc::clone(&store), &index_url, "acme", "1.0")
+        .await
+        .unwrap();
+    assert_eq!(changed.events.unchanged_sources, 0);
+    assert_eq!(
+        changed.license_status,
+        devdocs_model::LicenseStatus::ApprovedCache
+    );
+}

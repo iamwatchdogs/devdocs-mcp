@@ -24,7 +24,7 @@ pub(crate) fn source_id(
     src: &SourceRecord,
 ) -> Result<Option<i64>, StoreError> {
     Ok(conn.query_row(
-        "SELECT source_id FROM sources WHERE library = ?1 COLLATE NOCASE AND version = ?2 AND kind = ?3 AND origin_url = ?4",
+        "SELECT source_id FROM sources WHERE library = ?1 AND version = ?2 AND kind = ?3 AND origin_url = ?4",
         params![src.library, src.version, src.kind.as_str(), src.origin_url.as_str()],
         |row| row.get(0),
     ).optional()?)
@@ -194,7 +194,7 @@ impl Store {
     /// Reports whether an indexed source is due for a refresh.
     pub fn is_sync_due(&self, source: &CorpusEntry, days: u32) -> Result<bool, StoreError> {
         let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
-        Ok(conn.query_row("SELECT CASE WHEN ?5 = 0 OR src.active = 0 THEN 1 ELSE COALESCE(julianday('now') - julianday(COALESCE(sync.checked_at, src.fetched_at)) >= ?5, 1) END FROM sources src LEFT JOIN sync_state sync ON sync.source_id = src.source_id WHERE src.library = ?1 COLLATE NOCASE AND src.version = ?2 AND src.kind = ?3 AND src.origin_url = ?4", params![source.library, source.version, source.kind, source.origin_url, days], |r| r.get(0)).optional()?.unwrap_or(true))
+        Ok(conn.query_row("SELECT CASE WHEN ?5 = 0 OR src.active = 0 THEN 1 ELSE COALESCE(julianday('now') - julianday(COALESCE(sync.checked_at, src.fetched_at)) >= ?5, 1) END FROM sources src LEFT JOIN sync_state sync ON sync.source_id = src.source_id WHERE src.library = ?1 AND src.version = ?2 AND src.kind = ?3 AND src.origin_url = ?4", params![source.library, source.version, source.kind, source.origin_url, days], |r| r.get(0)).optional()?.unwrap_or(true))
     }
 }
 

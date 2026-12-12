@@ -1,7 +1,7 @@
 //! Atomic generation publish.
 //!
-//! Contract: docs/implementation/07 §Atomic publish. On any error the
-//! transaction rolls back and the previous generation stays queryable.
+//! Contract: docs/implementation/07 §Atomic publish. Terminal license
+//! refusals commit withdrawal. Other failures roll back the generation.
 
 use rusqlite::OptionalExtension;
 use rusqlite::TransactionBehavior;
@@ -230,13 +230,10 @@ impl Store {
         let record = gated_record(&tx, src, &stored)?;
         #[cfg(feature = "embeddings")]
         if embeddings.is_some() {
-            let expired: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sources WHERE library = ?1 COLLATE NOCASE \
-                 AND license_expires_at IS NOT NULL AND license_expires_at <= ?2)",
-                params![src.library, devdocs_model::now_rfc3339()],
-                |row| row.get(0),
-            )?;
-            if expired {
+            // The license can lapse while we wait for the writer lock.
+            if Self::sweep_expired_in(&tx, &devdocs_model::now_rfc3339(), Some(&src.library))? > 0 {
+                deactivate_library(&tx, &src.library)?;
+                tx.commit().map_err(StoreError::Sql)?;
                 return Err(StoreError::EmbeddingsNotApproved {
                     status: devdocs_model::LicenseStatus::Expired,
                 });
@@ -333,12 +330,17 @@ fn deactivate_terminal(
 ) -> Result<Option<devdocs_model::LicenseStatus>, StoreError> {
     let terminal = stored.iter().copied().find(|state| state.is_terminal());
     if terminal.is_some() {
-        tx.execute(
-            "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
-            params![library],
-        )?;
+        deactivate_library(tx, library)?;
     }
     Ok(terminal)
+}
+
+fn deactivate_library(tx: &rusqlite::Transaction<'_>, library: &str) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE sources SET active = 0 WHERE library = ?1 COLLATE NOCASE",
+        params![library],
+    )?;
+    Ok(())
 }
 
 /// Loads the rows a withdrawal matches: `(source_id, library,

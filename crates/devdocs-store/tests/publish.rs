@@ -1607,6 +1607,75 @@ fn stale_embed_approval_cannot_override_stored_index_only_grant() {
 }
 
 #[cfg(feature = "embeddings")]
+fn expiry_after_sweep() -> Rig {
+    let rig = rig();
+    let target = source(LicenseStatus::ApprovedEmbed);
+    rig.store
+        .publish_generation(&target, &[chunk(0, None, "old")])
+        .unwrap();
+    let sibling = SourceRecord {
+        library: "NEXT.JS".to_owned(),
+        version: "15.0.0".to_owned(),
+        ..target.clone()
+    };
+    rig.store.publish_generation(&sibling, &[]).unwrap();
+    let other = SourceRecord {
+        library: "other".to_owned(),
+        ..target
+    };
+    rig.store.publish_generation(&other, &[]).unwrap();
+    // Make the target due after the initial sweep has collected its rows.
+    rig.conn
+        .execute_batch(
+            "UPDATE sources SET license_expires_at = '2000-01-01' WHERE library = 'other';
+             CREATE TRIGGER lapse_target AFTER UPDATE OF license_status ON sources
+             WHEN NEW.library = 'other' AND NEW.license_status = 'expired'
+             BEGIN
+                 UPDATE sources SET license_expires_at = '2000-01-01' WHERE library = 'next.js';
+             END;",
+        )
+        .unwrap();
+    rig
+}
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn expiry_after_the_sweep_withdraws_the_library_before_refusing_embeddings() {
+    let rig = expiry_after_sweep();
+    let target = source(LicenseStatus::ApprovedEmbed);
+    let error = rig
+        .store
+        .publish_generation_with_embeddings(&target, &[], &[], "model-v1")
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        devdocs_store::StoreError::EmbeddingsNotApproved {
+            status: LicenseStatus::Expired
+        }
+    ));
+    assert_eq!(gate_snapshot(&rig.conn), ("expired".to_owned(), 0, 1, 2));
+    let sibling: (String, bool) = rig
+        .conn
+        .query_row(
+            "SELECT license_status, active FROM sources WHERE library = 'NEXT.JS'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(sibling, ("approved_embed".to_owned(), false));
+    let audits: i64 = rig
+        .conn
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key LIKE 'audit:%'
+             AND value LIKE '%, next.js, approved_embed, expired, auto:expiry)'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 1);
+}
+
+#[cfg(feature = "embeddings")]
 #[test]
 fn empty_embedding_refresh_removes_previous_chunks_and_vectors() {
     use devdocs_store::QuantizedVector;

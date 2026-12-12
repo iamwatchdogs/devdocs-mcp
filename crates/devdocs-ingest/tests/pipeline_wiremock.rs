@@ -397,17 +397,30 @@ async fn sync_revalidates_distinct_query_sources_with_their_own_etags() {
     }
     mount_ok(&server, "/intro.md", INTRO).await;
     let (_db, store) = store();
-    for query in ["private-one", "private-two"] {
-        let index_url = url::Url::parse(&format!("{}/llms.txt?key={query}", server.uri())).unwrap();
-        let config = config(index_url.as_str());
-        let guard = test_guard(&config);
-        let job = IngestJob::new(&config, &guard, None);
-        job.run(Arc::clone(&store), &index_url, "acme", "1.0")
+    let [first, second] = ["private-one", "private-two"]
+        .map(|query| url::Url::parse(&format!("{}/llms.txt?key={query}", server.uri())).unwrap());
+    let mut config = config(first.as_str());
+    config.sources.insert(
+        String::from("beta"),
+        SourceConfig {
+            url: Some(second.to_string()),
+            ..config.sources["acme"].clone()
+        },
+    );
+    let guard = test_guard(&config);
+    let job = IngestJob::new(&config, &guard, None);
+    let sources = [("acme", &first), ("beta", &second)];
+    for (name, url) in sources {
+        job.clone()
+            .run(Arc::clone(&store), url, name, "1.0")
             .await
             .unwrap();
+    }
+    for (name, url) in sources {
         let result = job
+            .clone()
             .with_sync()
-            .run(Arc::clone(&store), &index_url, "acme", "1.0")
+            .run(Arc::clone(&store), url, name, "1.0")
             .await
             .unwrap();
         assert_eq!(result.events.not_modified_responses, 1);

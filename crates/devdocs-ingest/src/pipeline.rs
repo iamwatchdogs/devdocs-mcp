@@ -252,7 +252,6 @@ impl<'a> IngestJob<'a> {
                 origin_url: index_url,
                 library,
                 version,
-                grant: &grant,
                 previous,
                 context,
                 generation,
@@ -323,7 +322,6 @@ impl<'a> IngestJob<'a> {
                 origin_url: repo_url,
                 library,
                 version: &label,
-                grant: &grant,
                 previous,
                 context: SyncContext::default(),
                 generation,
@@ -933,7 +931,6 @@ impl<'a> IngestJob<'a> {
             origin_url,
             library,
             version,
-            grant,
             previous,
             context,
             generation,
@@ -966,19 +963,19 @@ impl<'a> IngestJob<'a> {
             let record_copy = record.clone();
             let metadata_copy = metadata.clone();
             let expected = previous.as_ref().map_or(fingerprint, |old| old.fingerprint);
-            let unchanged = tokio::task::spawn_blocking(move || {
+            let observed_license = tokio::task::spawn_blocking(move || {
                 store_copy.record_unchanged_sync(&record_copy, &metadata_copy, &expected)
             })
             .await
             .map_err(|join| IngestError::Join(join.to_string()))??;
-            if unchanged {
+            if let Some(license_status) = observed_license {
                 run.events.unchanged_sources = 1;
                 return Ok(IngestOutcome {
                     library: library.to_owned(),
                     version: version.to_owned(),
                     origin_url: origin_url.to_string(),
                     commit_sha,
-                    license_status: grant.status,
+                    license_status,
                     pages: 0,
                     skipped_pages: run.events.skipped_pages,
                     chunks: 0,
@@ -1165,7 +1162,6 @@ struct FinishArgs<'a> {
     origin_url: &'a Url,
     library: &'a str,
     version: &'a str,
-    grant: &'a crate::license::LicenseGrant,
     previous: Option<devdocs_store::SyncMetadata>,
     context: SyncContext,
     generation: Option<i64>,
@@ -1730,12 +1726,6 @@ mod tests {
         let guard = FetchGuard::from_fetch_config(&config.fetch);
         let job = IngestJob::new(&config, &guard, None);
         let record = index_approved_git_source();
-        let grant = crate::license::LicenseGrant {
-            name: record.library.clone(),
-            license: record.license.clone(),
-            expires: None,
-            status: record.license_status,
-        };
         let publish = |version: &'static str| {
             let mut source = record.clone();
             source.version = version.to_owned();
@@ -1755,7 +1745,6 @@ mod tests {
                     origin_url: &record.origin_url,
                     library: "acme",
                     version,
-                    grant: &grant,
                     previous: None,
                     context: SyncContext::default(),
                     generation: None,

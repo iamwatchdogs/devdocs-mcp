@@ -3,7 +3,7 @@ type: guide
 title: CI/CD and Release
 description: The GitHub Actions workflows (CI, release, publish, audits, and the security workflows: CodeQL, Scorecard, dependency review, zizmor), the release build matrix, the crates.io publish path with trusted publishing and its `crates` environment policy, and the versioning policy. Action versions digest-pinned 2026-10-30.
 tags: [devdocs, ci, github-actions, release, crates-io, security]
-timestamp: 2026-12-07T00:00:00Z
+timestamp: 2026-12-12T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -77,7 +77,7 @@ Notes:
 - The `msrv` recipe validates the real lock file against `rust-version` in `Cargo.toml` (`1.100.1`) for the workspace and for `devdocs --no-default-features --features embeddings`.
 - The coverage job necessarily re-runs the full suite: instrumented builds cannot share the nextest cache profile. `cargo llvm-cov` accepts nextest as its runner if a speed-up is ever needed.
 - codecov uploads carry `token: ${{ secrets.CODECOV_TOKEN }}` (optional secret, not in the setup list): codecov-action v4+ supports tokenless uploads only from fork PRs to public repos, so an unset secret degrades main-branch uploads to a logged failure — which does not fail the job (`fail_ci_if_error` is unset). The coverage job runs `just coverage-gate` after `just coverage`, before the upload. The root `codecov.yml` scopes its project statuses to the gated paths at the 80% floors and keeps the patch status informational; the whole-project status is off ([04](04-testing-strategy.md) §Coverage) — the enforced gates stay the crate-level line-coverage floors, not the codecov diff.
-- The `features` recipe builds `devdocs` with no features, with `exact-tokens`, and with `embeddings` (`devdocs-store/embeddings`). It also runs `clippy`, `devdocs-store` docs, and `nextest` with `--features embeddings`. `exact-tokens` stays an empty flag until ingest wires it.
+- The `features` recipe builds `devdocs` with no features, with `exact-tokens`, and with `embeddings` (`devdocs-store/embeddings`). It also runs `clippy`, `devdocs-store` docs, and `nextest` with `--features embeddings`. The `devdocs` `exact-tokens` flag is empty; `devdocs-ingest` implements exact token counting but the binary does not forward the flag yet.
 
 ## release.yml (binaries)
 

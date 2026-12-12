@@ -206,15 +206,22 @@ fn find_entry<'a>(
     config: &'a Config,
     url: &Url,
 ) -> Result<Option<(String, &'a devdocs_model::config::SourceConfig)>, Error> {
+    let mut matched: Option<(String, &'a devdocs_model::config::SourceConfig)> = None;
     for (name, entry) in &config.sources {
         let Some(candidate) = entry.parsed_url(&format!("sources.{name}"))? else {
             continue;
         };
         if candidate.as_str() == url.as_str() {
-            return Ok(Some((name.clone(), entry)));
+            if let Some((first, _)) = &matched {
+                return Err(Error::ConfigInvalid {
+                    key_path: format!("sources.{name}.url"),
+                    reason: format!("duplicates sources.{first}.url ({url})"),
+                });
+            }
+            matched = Some((name.clone(), entry));
         }
     }
-    Ok(None)
+    Ok(matched)
 }
 
 #[cfg(test)]
@@ -684,5 +691,27 @@ mod tests {
         );
         let grant = gate_fetch(&store, &config, &url("https://docs.acme.test/llms.txt")).unwrap();
         assert_eq!(grant.name, "acme");
+    }
+
+    #[test]
+    fn duplicate_source_urls_are_rejected_at_the_gate() {
+        let (store, _dir) = empty_store();
+        let mut config = config_with("alpha", "https://docs.acme.test/llms.txt");
+        config
+            .sources
+            .insert(String::from("beta"), config.sources["alpha"].clone());
+        let target = url("https://docs.acme.test/llms.txt");
+
+        let err = super::registry_name(&config, &target).unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref key_path, ref reason } if key_path == "sources.beta.url" && reason.contains("sources.alpha.url")),
+            "unexpected error: {err:?}"
+        );
+
+        let err = gate_fetch(&store, &config, &target).unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { ref key_path, ref reason } if key_path == "sources.beta.url" && reason.contains("sources.alpha.url")),
+            "unexpected error: {err:?}"
+        );
     }
 }

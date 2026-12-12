@@ -1013,20 +1013,18 @@ fn publish_embeddings(
         }
         .into());
     }
-    if record.license_status.rank() < LicenseStatus::ApprovedEmbed.rank() {
+    let mut effective_record = record.clone();
+    if let Some(status) = LicenseStatus::least_privileged(stored.iter().copied()) {
+        effective_record.license_status = status;
+    }
+    if effective_record.license_status.rank() < LicenseStatus::ApprovedEmbed.rank() {
         return Err(devdocs_store::StoreError::LicenseNotApproved {
-            status: record.license_status,
+            status: effective_record.license_status,
         }
         .into());
     }
-    if let Some(status) = stored
-        .into_iter()
-        .find(|status| status.rank() < LicenseStatus::ApprovedEmbed.rank())
-    {
-        return Err(devdocs_store::StoreError::LicenseNotApproved { status }.into());
-    }
     let (vectors, model) = embed(chunks)?;
-    store.publish_generation_with_embeddings(record, chunks, &vectors, &model)?;
+    store.publish_generation_with_embeddings(&effective_record, chunks, &vectors, &model)?;
     Ok(())
 }
 
@@ -1367,6 +1365,82 @@ mod tests {
         assert_eq!(
             store.license_states("acme").unwrap(),
             vec![LicenseStatus::ApprovedIndex]
+        );
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn stored_approval_advanced_during_preparation_allows_embedding() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap();
+        let record = SourceRecord {
+            id: devdocs_model::source::SourceId(0),
+            library: "acme".to_owned(),
+            version: "1".to_owned(),
+            kind: SourceKind::Git,
+            origin_url: Url::parse("https://example.com").unwrap(),
+            commit_sha: None,
+            license: Some("MIT".to_owned()),
+            license_status: LicenseStatus::ApprovedIndex,
+            license_expires_at: None,
+            fetched_at: OffsetDateTime::now_utc(),
+        };
+        store.publish_generation(&record, &[]).unwrap();
+        store
+            .transition_license("acme", LicenseStatus::ApprovedEmbed, "op", None, None)
+            .unwrap();
+
+        publish_embeddings(&store, &record, &[], |_| {
+            Ok((vec![], "fake-model-v1".to_owned()))
+        })
+        .unwrap();
+        let mut new_version = record;
+        new_version.version = "2".to_owned();
+        publish_embeddings(&store, &new_version, &[], |_| {
+            Ok((vec![], "fake-model-v1".to_owned()))
+        })
+        .unwrap();
+        assert_eq!(store.library_versions("acme").unwrap(), vec!["2", "1"]);
+        assert_eq!(
+            store.license_states("acme").unwrap(),
+            vec![LicenseStatus::ApprovedEmbed]
+        );
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[test]
+    fn withdrawal_during_embedding_prevents_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = devdocs_testkit::open_migrated(&dir.path().join("docs.db")).unwrap();
+        let record = SourceRecord {
+            id: devdocs_model::source::SourceId(0),
+            library: "acme".to_owned(),
+            version: "1".to_owned(),
+            kind: SourceKind::Git,
+            origin_url: Url::parse("https://example.com").unwrap(),
+            commit_sha: None,
+            license: Some("MIT".to_owned()),
+            license_status: LicenseStatus::ApprovedEmbed,
+            license_expires_at: None,
+            fetched_at: OffsetDateTime::now_utc(),
+        };
+        store.publish_generation(&record, &[]).unwrap();
+        let error = publish_embeddings(&store, &record, &[], |_| {
+            store
+                .transition_license("acme", LicenseStatus::Denied, "op", Some("withdrawn"), None)
+                .unwrap();
+            Ok((vec![], "fake-model-v1".to_owned()))
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            IngestError::Store(devdocs_store::StoreError::LicenseNotApproved {
+                status: LicenseStatus::Denied
+            })
+        ));
+        assert_eq!(
+            store.license_states("acme").unwrap(),
+            vec![LicenseStatus::Denied]
         );
     }
 

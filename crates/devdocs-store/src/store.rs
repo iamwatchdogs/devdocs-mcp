@@ -15,6 +15,8 @@ use crate::error::StoreError;
 use crate::fschecks;
 use crate::migrate::AppliedMigration;
 
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Options for [`Store::open_with`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StoreOptions {
@@ -62,7 +64,7 @@ impl Store {
 
         // Set the busy timeout before any locking-sensitive statement, so
         // concurrent opens and migrations wait instead of failing fast.
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         apply_pragmas(&conn)?;
 
         fschecks::warn_on_mode_drift(path);
@@ -89,7 +91,7 @@ impl Store {
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "temp_store", "FILE")?;
         conn.execute_batch("BEGIN")?;

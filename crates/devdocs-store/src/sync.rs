@@ -1,5 +1,7 @@
 //! Durable refresh metadata for published source generations.
 
+use std::time::Duration;
+
 use devdocs_model::{CorpusEntry, LicenseStatus, SourceRecord};
 use rusqlite::{OptionalExtension, params};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -177,7 +179,11 @@ impl Store {
     ) -> Result<(), StoreError> {
         let at = at.to_offset(time::UtcOffset::UTC).format(&Rfc3339)?;
         let conn = self.conn.lock().map_err(|_| StoreError::LockPoisoned)?;
-        conn.execute("INSERT INTO library_activity(library, queried_at) VALUES (?1, ?2) ON CONFLICT(library) DO UPDATE SET queried_at = CASE WHEN julianday(excluded.queried_at) > julianday(queried_at) THEN excluded.queried_at ELSE queried_at END", params![library, at])?;
+        // Activity is optional. Restore the publication timeout even if SQLite is busy.
+        conn.busy_timeout(Duration::ZERO)?;
+        let result = conn.execute("INSERT INTO library_activity(library, queried_at) VALUES (?1, ?2) ON CONFLICT(library) DO UPDATE SET queried_at = CASE WHEN julianday(excluded.queried_at) > julianday(queried_at) THEN excluded.queried_at ELSE queried_at END", params![library, at]);
+        conn.busy_timeout(crate::store::BUSY_TIMEOUT)?;
+        result?;
         Ok(())
     }
 
@@ -215,6 +221,33 @@ mod tests {
     use url::Url;
 
     use crate::Store;
+
+    #[test]
+    fn activity_preserves_the_write_timeout_on_failure_and_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docs.db");
+        let store = Store::open(&path).unwrap();
+        store.migrate().unwrap();
+        let timeout = || {
+            store
+                .conn
+                .lock()
+                .unwrap()
+                .pragma_query_value(None, "busy_timeout", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let normal = timeout();
+        assert!(normal > 0);
+
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(store.record_library_query("acme").is_err());
+        assert_eq!(timeout(), normal);
+
+        writer.execute_batch("ROLLBACK").unwrap();
+        store.record_library_query("acme").unwrap();
+        assert_eq!(timeout(), normal);
+    }
 
     fn seed_snapshot(store: &Store) -> SourceRecord {
         let source = SourceRecord {

@@ -3,7 +3,7 @@ type: decision record
 title: Tech Stack Decision
 description: The technology decision for devdocs, the score matrix behind it, the rejected alternatives, and the conditions that would reverse it. All versions verified 2026-10-28 (rmcp re-verified 2026-11-29, Rust and fastembed/ort updated 2026-12-02).
 tags: [devdocs, tech-stack, rust, decision]
-timestamp: 2026-12-07T00:00:00Z
+timestamp: 2026-12-12T00:00:00Z
 resource: docs
 derives-from: [docs/research]
 ---
@@ -114,6 +114,7 @@ The scaffold exposed conflicts between this decision record and the committed re
 - **2026-11-11 — License expiry: the config seeds, the store enforces.** The docs read the `[sources.<name>]` `expires` line as declarative only: the store stayed authoritative from row creation, and only `source approve --expires` set a lapse date. The gate now carries the configured date at the first-sync bootstrap, the publish seeds it into `sources.license_expires_at`, and a first sync whose configured date has passed refuses with `FETCH_BLOCKED`. `source approve --expires` still wins: the publish seed never clobbers an operator date. The trade: operators get enforcement without a manual stamp, and a stale config date now refuses the first sync.
 - **2026-11-13 — Version correctness: abstentions leave the denominator.** The metric counted every question. The mandated two `unanswerable` abstentions in a 45-question set cap the metric at 0.956, so no run could pass the 0.99 Phase 1 gate. The metric now counts the questions where a result was served. An abstention has no served version to be wrong. A correct `multi_library` answer can come from another library. The top hit now grades against the matched expected ref's version, not the question pin. The 0.99 threshold stays.
 - **2026-12-02 — Toolchain and MSRV 1.100.1, dynamic ONNX Runtime loader.** `fastembed` `7.8.0` (`default-features = false`, `ort-load-dynamic`, `fancy-regex`) and `ort` `=2.0.0-rc.15` (`load-dynamic`, `api-24`) replace `fastembed` `7.5.0` behind `embeddings`. The `ort` `=2.0.0-rc.15` dependency requires Rust `1.100`, so `rust-toolchain.toml` and `rust-version` move to `1.100.1`. Dynamic load avoids upstream `ort-sys` native builds and panics when the shared library is absent. `devdocs-store::ort_runtime` requires `ORT_DYLIB_PATH` to name an absolute ONNX Runtime `1.31.0` library path, and returns `StoreError::EmbeddingsRuntime` (`UPSTREAM_ERROR`, exit `3`) on failure. Default builds remain embeddings-off, while 4 release targets also ship `-embeddings` archives with bundled ONNX Runtime `1.31.0` libraries ahead of `#17`.
+- **2026-12-07 — Explicit ONNX Runtime path.** Automatic sibling lookup used `current_exe` to select native code and could select an attacker-controlled path. Require an absolute `ORT_DYLIB_PATH` instead; the operator must trust the environment, library, and parent directories. Release archives still bundle the runtime.
 
 ## Out of scope by decision
 
@@ -121,5 +122,3 @@ The scaffold exposed conflicts between this decision record and the committed re
 - Hosted service and multi-tenant profiles. The MVP profile is local, read-only, single-user.
 - Windows ARM64 release builds. The target became Tier 1 in Rust 1.99, but Phase 1 ships the three main desktop triples first.
 - macOS code signing and notarization. Most OSS Rust CLIs ship unsigned. Revisit when there is a distribution partner.
-
-- **2026-12-07 — Explicit ONNX Runtime path.** Automatic sibling lookup used `current_exe` to select native code and could select an attacker-controlled path. Require an absolute `ORT_DYLIB_PATH` instead; the operator must trust the environment, library, and parent directories. Release archives still bundle the runtime.
